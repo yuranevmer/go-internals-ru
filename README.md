@@ -1,45 +1,48 @@
 # `go-internals`
 
-`go-internals` is a work-in-progress book about the internals of the Go (1.10+) programming language.
+`go-internals` — это книга о внутреннем устройстве языка программирования Go (1.10+), находящаяся в процессе написания.
+
+*Это русский перевод оригинальной книги [teh-cmc/go-internals](https://github.com/teh-cmc/go-internals).*
 
 ---
 
-## Table of Contents
+## Содержание
 
-- [Chapter I: A Primer on Go Assembly](./chapter1_assembly_primer/README.md)
-- [Chapter II: Interfaces](./chapter2_interfaces/README.md)
-- [Chapter III (soon!): The Garbage Collector](./chapter3_garbage_collector/README.md)
+- [Глава I: Учебник по ассемблеру Go](./chapter1_assembly_primer/README.md)
+- [Глава II: Интерфейсы](./chapter2_interfaces/README.md)
+- [Глава III (скоро!): Сборщик мусора](./chapter3_garbage_collector/README.md)
 
 ---
 
-*Click [here](https://cmc.gitbook.io/go-internals/) for the GitBook version.*
+*Нажмите [здесь](https://cmc.gitbook.io/go-internals/), чтобы открыть версию на GitBook (на английском).*
 
-## Goals
+## Цели
 
-- **Concise**: The book aims to be as concise as possible, encouraging code and diagrams over lengthy prose.
-- **Community-effort**: I myself am learning as I go through the writing of this book. I *will* make mistakes along the way. Hopefully the community can help in pointing out and correcting these mistakes.
-- **Beyond the theory**: The book will not just cover the theory, but the actual implementation too. Assumptions will be proven or invalidated via experiments and measurements.
-- **Up-to-Date**: The book will try to keep up-to-date with new Go versions being released.
-- **Experienced audience**: The Go community has created *loads* of great introductory material for newcomers. Unfortunately we're still lacking good resources when it comes to the more advanced stuff. This books hopes to help solve this issue.
+- **Краткость**: книга стремится быть максимально краткой, отдавая предпочтение коду и диаграммам перед пространными рассуждениями.
+- **Усилия сообщества**: я сам учусь по ходу написания этой книги. Я *буду* совершать ошибки. Надеюсь, сообщество поможет указать на эти ошибки и исправить их.
+- **За пределами теории**: книга охватывает не только теорию, но и реальную реализацию. Предположения будут подтверждаться или опровергаться с помощью экспериментов и измерений.
+- **Актуальность**: книга будет стараться не отставать от выходящих новых версий Go.
+- **Опытная аудитория**: сообщество Go создало *массу* отличных вводных материалов для новичков. К сожалению, нам всё ещё не хватает хороших ресурсов, когда дело касается более продвинутых тем. Эта книга надеется помочь решить эту проблему.
 
-## Translations
+## Переводы
 
-- [Chinese](https://github.com/go-internals-cn/go-internals)
+- [Оригинал (английский)](https://github.com/teh-cmc/go-internals)
+- [Китайский](https://github.com/go-internals-cn/go-internals)
 
-## Contributing
+## Участие
 
-All kinds of contributions are very much welcome.
+Любой вклад очень приветствуется.
 
-Don't hesitate to open an issue for e.g...:
-- pointing out technical or english mistakes
-- suggesting improvements and/or additions to existing chapters
-- suggesting external links that might be of interest
-- ..and pretty much anything else you can think of, really!
+Не стесняйтесь открывать issue, например, чтобы:
+- указать на технические ошибки или ошибки перевода
+- предложить улучшения и/или дополнения к существующим главам
+- предложить внешние ссылки, которые могут быть интересны
+- ..и вообще всё, что придёт вам в голову!
 
-## Author
+## Автор
 
 Clement Rey <<cr.rey.clement@gmail.com>> ([@teh_cmc](https://twitter.com/teh_cmc))
 
-## License
+## Лицензия
 
-Licensed under the [BY-NC-SA Creative Commons 4.0 International Public License](http://creativecommons.org/licenses/by-nc-sa/4.0/)
+Распространяется под лицензией [BY-NC-SA Creative Commons 4.0 International Public License](http://creativecommons.org/licenses/by-nc-sa/4.0/)

@@ -6,78 +6,89 @@ $ go version
 go version go1.10 linux/amd64
 ```
 
-# Chapter II: Interfaces
+# Глава II: Интерфейсы
 
-This chapter covers the inner workings of Go's interfaces.
+Эта глава посвящена внутреннему устройству интерфейсов Go.
 
-Specifically, we'll look at:
-- How functions & methods are called at run time.
-- How interfaces are built and what they're made of.
-- How, when and at what cost does dynamic dispatch work.
-- How the empty interface & other special cases differ from their peers.
-- How interface composition works.
-- How and at what cost do type assertions work.
+В частности, мы рассмотрим:
+- Как функции и методы вызываются во время выполнения.
+- Как строятся интерфейсы и из чего они состоят.
+- Как, когда и какой ценой работает динамическая диспетчеризация.
+- Чем пустой интерфейс и другие особые случаи отличаются от остальных.
+- Как работает композиция интерфейсов.
+- Как и какой ценой работают утверждения типа.
 
-As we dig deeper and deeper, we'll also poke at miscellaneous low-level concerns, such as some implementation details of modern CPUs as well as various optimizations techniques used by the Go compiler.
+По мере того как мы будем копать всё глубже и глубже, мы также затронем различные низкоуровневые вопросы, такие как некоторые детали реализации современных процессоров, а также различные техники оптимизации, используемые компилятором Go.
 
 ---
 
-**Table of Contents**
+**Содержание**
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
 
-- [Function and method calls](#function-and-method-calls)
-  - [Overview of direct calls](#overview-of-direct-calls)
-  - [Implicit dereferencing](#implicit-dereferencing)
-- [Anatomy of an interface](#anatomy-of-an-interface)
-  - [Overview of the datastructures](#overview-of-the-datastructures)
-  - [Creating an interface](#creating-an-interface)
-  - [Reconstructing an `itab` from an executable](#reconstructing-an-itab-from-an-executable)
-- [Dynamic dispatch](#dynamic-dispatch)
-  - [Indirect method call on interface](#indirect-method-call-on-interface)
-  - [Overhead](#overhead)
-    - [The theory: quick refresher on modern CPUs](#the-theory-quick-refresher-on-modern-cpus)
-    - [The practice: benchmarks](#the-practice-benchmarks)
-- [Special cases & compiler tricks](#special-cases--compiler-tricks)
-  - [The empty interface](#the-empty-interface)
-  - [Interface holding a scalar type](#interface-holding-a-scalar-type)
-  - [A word about zero-values](#a-word-about-zero-values)
-  - [A tangent about zero-size variables](#a-tangent-about-zero-size-variables)
-- [Interface composition](#interface-composition)
-- [Assertions](#assertions)
-  - [Type assertions](#type-assertions)
-  - [Type-switches](#type-switches)
-- [Conclusion](#conclusion)
-- [Links](#links)
+- [Вызовы функций и методов](#вызовы-функций-и-методов)
+  - [Обзор прямых вызовов](#обзор-прямых-вызовов)
+  - [Неявное разыменование](#неявное-разыменование)
+- [Анатомия интерфейса](#анатомия-интерфейса)
+  - [Обзор структур данных](#обзор-структур-данных)
+  - [Создание интерфейса](#создание-интерфейса)
+  - [Восстановление `itab` из исполняемого файла](#восстановление-itab-из-исполняемого-файла)
+- [Динамическая диспетчеризация](#динамическая-диспетчеризация)
+  - [Косвенный вызов метода интерфейса](#косвенный-вызов-метода-интерфейса)
+  - [Накладные расходы](#накладные-расходы)
+    - [Теория: краткое напоминание о современных процессорах](#теория-краткое-напоминание-о-современных-процессорах)
+    - [Практика: бенчмарки](#практика-бенчмарки)
+- [Особые случаи и трюки компилятора](#особые-случаи-и-трюки-компилятора)
+  - [Пустой интерфейс](#пустой-интерфейс)
+  - [Интерфейс, содержащий скалярный тип](#интерфейс-содержащий-скалярный-тип)
+  - [Пара слов о нулевых значениях](#пара-слов-о-нулевых-значениях)
+  - [Отступление о переменных нулевого размера](#отступление-о-переменных-нулевого-размера)
+- [Композиция интерфейсов](#композиция-интерфейсов)
+- [Утверждения](#утверждения)
+  - [Утверждения типа](#утверждения-типа)
+  - [Переключатели типа](#переключатели-типа)
+- [Заключение](#заключение)
+- [Ссылки](#ссылки)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
 ---
 
-- *This chapter assumes you're familiar with Go's assembler ([chapter I](../chapter1_assembly_primer/README.md)).*
-- *If and when running into architecture-specific matters, always assume `linux/amd64`.*
-- *We will always work with compiler optimizations **enabled**.*
-- *Quoted text and/or comments always come from the official documentation (including Russ Cox "Function Calls" design document) and/or codebase, unless stated otherwise.*
+- *Эта глава предполагает, что вы знакомы с ассемблером Go ([глава I](../chapter1_assembly_primer/README.md)).*
+- *Если и когда вы сталкиваетесь с вопросами, связанными с архитектурой, всегда предполагайте `linux/amd64`.*
+- *Мы всегда будем работать с **включенными** оптимизациями компилятора.*
+- *Цитируемый текст и/или комментарии всегда берутся из официальной документации (включая проектный документ Расса Кокса "Function Calls") и/или кодовой базы, если не указано иное.*
 
-## Function and method calls
+## Вызовы функций и методов
 
-As pointed out by Russ Cox in his design document about function calls (listed at the end of this chapter), Go has..:
+Как отметил Расс Кокс в своём проектном документе о вызовах функций (ссылка в конце этой главы), в Go есть..:
 
-..4 different kinds of functions..:
+..4 различных вида функций..:
 > - top-level func
 > - method with value receiver
 > - method with pointer receiver
 > - func literal
 
-..and 5 different kinds of calls:
+- функция верхнего уровня
+- метод с получателем-значением
+- метод с получателем-указателем
+- функциональный литерал
+
+..и 5 различных видов вызовов:
 > - direct call of top-level func (`func TopLevel(x int) {}`)
 > - direct call of method with value receiver (`func (Value) M(int) {}`)
 > - direct call of method with pointer receiver (`func (*Pointer) M(int) {}`)
 > - indirect call of method on interface (`type Interface interface { M(int) }`)
 > - indirect call of func value (`var literal = func(x int) {}`)
 
-Mixed together, these make up for 10 possible combinations of function and call types:
+- прямой вызов функции верхнего уровня (`func TopLevel(x int) {}`)
+- прямой вызов метода с получателем-значением (`func (Value) M(int) {}`)
+- прямой вызов метода с получателем-указателем (`func (*Pointer) M(int) {}`)
+- косвенный вызов метода интерфейса (`type Interface interface { M(int) }`)
+- косвенный вызов функционального значения (`var literal = func(x int) {}`)
+
+Вместе они дают 10 возможных комбинаций типов функций и вызовов:
 > - direct call of top-level func /
 > - direct call of method with value receiver /
 > - direct call of method with pointer receiver /
@@ -91,12 +102,25 @@ Mixed together, these make up for 10 possible combinations of function and call 
 >
 > (A slash separates what is known at compile time from what is only found out at run time.)
 
-We'll first take a few minutes to review the three kinds of direct calls, then we'll shift our focus towards interfaces and indirect method calls for the rest of this chapter.  
-We won't cover function literals in this chapter, as doing so would first require us to become familiar with the mechanics of closures.. which we'll inevitably do, in due time.
+- прямой вызов функции верхнего уровня /
+- прямой вызов метода с получателем-значением /
+- прямой вызов метода с получателем-указателем /
+- косвенный вызов метода интерфейса / содержащего значение, с методом для значения
+- косвенный вызов метода интерфейса / содержащего указатель, с методом для значения
+- косвенный вызов метода интерфейса / содержащего указатель, с методом для указателя
+- косвенный вызов функционального значения / установленного в функцию верхнего уровня
+- косвенный вызов функционального значения / установленного в метод для значения
+- косвенный вызов функционального значения / установленного в метод для указателя
+- косвенный вызов функционального значения / установленного в функциональный литерал
 
-### Overview of direct calls
+(Косая черта отделяет то, что известно во время компиляции, от того, что выясняется только во время выполнения.)
 
-Consider the following code ([direct_calls.go](./direct_calls.go)):
+Сначала мы потратим несколько минут на обзор трёх видов прямых вызовов, а затем до конца главы сосредоточимся на интерфейсах и косвенных вызовах методов.  
+Мы не будем рассматривать функциональные литералы в этой главе, так как для этого сначала нужно разобраться в механике замыканий.. чем мы неизбежно займёмся в своё время.
+
+### Обзор прямых вызовов
+
+Рассмотрим следующий код ([direct_calls.go](./direct_calls.go)):
 ```Go
 //go:noinline
 func Add(a, b int32) int32 { return a + b }
@@ -118,11 +142,11 @@ func main() {
 }
 ```
 
-Let's have a quick look at the code generated for each of those 4 calls.
+Давайте быстро взглянем на код, сгенерированный для каждого из этих 4 вызовов.
 
-**Direct call of a top-level function**
+**Прямой вызов функции верхнего уровня**
 
-Looking at the assembly output for `Add(10, 32)`:
+Смотрим на ассемблерный вывод для `Add(10, 32)`:
 ```Assembly
 0x0000 TEXT	"".main(SB), $40-0
   ;; ...omitted everything but the actual function call...
@@ -131,22 +155,25 @@ Looking at the assembly output for `Add(10, 32)`:
   0x002f CALL	"".Add(SB)
   ;; ...omitted everything but the actual function call...
 ```
-We see that, as we already knew from chapter I, this translates into a direct jump to a global function symbol in the `.text` section, with the arguments and return values stored on the caller's stack-frame.  
-It's as straightforward as it gets.
+Мы видим, что, как мы уже знаем из главы I, это транслируется в прямой переход к глобальному символу функции в секции `.text`, при этом аргументы и возвращаемые значения хранятся во фрейме стека вызывающей стороны.  
+Проще некуда.
 
-Russ Cox wraps it up as such in his document:
+Расс Кокс подытоживает это в своём документе так:
 > Direct call of top-level func:
 > A direct call of a top-level func passes all arguments on the stack, expecting results to occupy the successive stack positions.
 
-**Direct call of a method with pointer receiver**
+Прямой вызов функции верхнего уровня:
+Прямой вызов функции верхнего уровня передаёт все аргументы через стек, ожидая, что результаты займут последующие позиции в стеке.
 
-First things first, the receiver is initialized via `adder := Adder{id: 6754}`:
+**Прямой вызов метода с получателем-указателем**
+
+Первым делом получатель инициализируется через `adder := Adder{id: 6754}`:
 ```Assembly
 0x0034 MOVL	$6754, "".adder+28(SP)
 ```
-*(The extra-space on our stack-frame was pre-allocated as part of the frame-pointer preamble, which we haven't shown here for conciseness.)*
+*(Дополнительное пространство в нашем фрейме стека было заранее выделено в рамках пролога с указателем фрейма, который мы здесь для краткости не показываем.)*
 
-Then comes the actual method call to `adder.AddPtr(10, 32)`:
+Затем идёт собственно вызов метода `adder.AddPtr(10, 32)`:
 ```Assembly
 0x0057 LEAQ	"".adder+28(SP), AX	;; move &adder to..
 0x005c MOVQ	AX, (SP)		;; ..the top of the stack (argument #1)
@@ -155,18 +182,21 @@ Then comes the actual method call to `adder.AddPtr(10, 32)`:
 0x006f CALL	"".(*Adder).AddPtr(SB)
 ```
 
-Looking at the assembly output, we can clearly see that a call to a method (whether it has a value or pointer receiver) is almost identical to a function call, the only difference being that the receiver is passed as first argument.  
-In this case, we do so by loading the effective address (`LEAQ`) of `"".adder+28(SP)` at the top of the frame, so that argument #1 becomes `&adder` (if you're a bit confused regarding the semantics of `LEA` vs. `MOV`, you may want to have a look at the links at the end of this chapter for some pointers).
+Глядя на ассемблерный вывод, мы ясно видим, что вызов метода (с получателем-значением или с получателем-указателем) почти идентичен вызову функции, с той лишь разницей, что получатель передаётся первым аргументом.  
+В данном случае мы делаем это, загружая эффективный адрес (`LEAQ`) `"".adder+28(SP)` на вершину фрейма, так что аргумент #1 становится `&adder` (если вас немного смущает семантика `LEA` в сравнении с `MOV`, загляните в ссылки в конце главы).
 
-Note how the compiler encodes the type of the receiver and whether it's a value or pointer directly into the name of the symbol: `"".(*Adder).AddPtr`.
+Обратите внимание, как компилятор кодирует тип получателя и то, является ли он значением или указателем, прямо в имени символа: `"".(*Adder).AddPtr`.
 
 > Direct call of method:
 > In order to use the same generated code for both an indirect call of a func value and for a direct call, the code generated for a method (both value and pointer receivers) is chosen to have the same calling convention as a top-level function with the receiver as a leading argument.
 
-**Direct call of a method with value receiver**
+Прямой вызов метода:
+Чтобы использовать один и тот же сгенерированный код как для косвенного вызова функционального значения, так и для прямого вызова, для кода, генерируемого для метода (как с получателем-значением, так и с получателем-указателем), выбрано то же соглашение о вызовах, что и для функции верхнего уровня, с получателем в качестве первого аргумента.
 
-As we'd expect, using a value receiver yields very similar code as above.  
-Consider `adder.AddVal(10, 32)`:
+**Прямой вызов метода с получателем-значением**
+
+Как и следовало ожидать, использование получателя-значения даёт код, очень похожий на приведённый выше.  
+Рассмотрим `adder.AddVal(10, 32)`:
 ```Assembly
 0x003c MOVQ	$42949679714, AX	;; move (10,6754) to..
 0x0046 MOVQ	AX, (SP)		;; ..the top of the stack (arguments #2 & #1)
@@ -174,23 +204,23 @@ Consider `adder.AddVal(10, 32)`:
 0x0052 CALL	"".Adder.AddVal(SB)
 ```
 
-Looks like something a bit trickier is going on here, though: the generated assembly isn't even referencing `"".adder+28(SP)` anywhere, even though that is where our receiver currently resides.  
-So what's really going on here? Well, since the receiver is a value, and since the compiler is able to statically infer that value, it doesn't bother with copying the existing value from its current location (`28(SP)`): instead, it simply creates a new, identical `Adder` value directly on the stack, and merges this operation with the creation of the second argument to save one more instruction in the process.
+Однако, похоже, здесь происходит нечто более хитрое: сгенерированный ассемблер вообще нигде не ссылается на `"".adder+28(SP)`, хотя именно там сейчас находится наш получатель.  
+Так что же здесь на самом деле происходит? Поскольку получатель является значением, и поскольку компилятор способен статически вывести это значение, он не утруждает себя копированием существующего значения из его текущего расположения (`28(SP)`): вместо этого он просто создаёт новое, идентичное значение `Adder` прямо на стеке и объединяет эту операцию с созданием второго аргумента, попутно экономя ещё одну инструкцию.
 
-Once again, notice how the symbol name of the method explicitly denotes that it expects a value receiver.
+И снова обратите внимание, как имя символа метода явно указывает, что он ожидает получатель-значение.
 
-### Implicit dereferencing
+### Неявное разыменование
 
-There's one final call that we haven't looked at yet: `(&adder).AddVal(10, 32)`.  
-In that case, we're using a pointer variable to call a method that instead expects a value receiver. Somehow, Go automagically dereferences our pointer and manages to make the call. How so?
+Остался последний вызов, который мы ещё не рассмотрели: `(&adder).AddVal(10, 32)`.  
+В этом случае мы используем переменную-указатель для вызова метода, который ожидает получатель-значение. Каким-то образом Go автомагически разыменовывает наш указатель и умудряется выполнить вызов. Как так?
 
-How the compiler handles this kind of situation depends on whether or not the receiver being pointed to has escaped to the heap or not.
+То, как компилятор обрабатывает такую ситуацию, зависит от того, сбежал ли (escaped) получатель, на который указывает указатель, в кучу или нет.
 
-**Case A: The receiver is on the stack**
+**Случай A: получатель находится на стеке**
 
-If the receiver is still on the stack and its size is sufficiently small that it can be copied in a few instructions, as is the case here, the compiler simply copies its value over to the top of the stack then does a straightforward method call to `"".Adder.AddVal` (i.e. the one with a value receiver).
+Если получатель всё ещё на стеке и его размер достаточно мал, чтобы его можно было скопировать за несколько инструкций, как в данном случае, компилятор просто копирует его значение на вершину стека, а затем выполняет простой вызов метода `"".Adder.AddVal` (т.е. того, что с получателем-значением).
 
-`(&adder).AddVal(10, 32)` thus looks like this in this situation:
+Таким образом, в этой ситуации `(&adder).AddVal(10, 32)` выглядит так:
 ```Assembly
 0x0074 MOVL	"".adder+28(SP), AX	;; move (i.e. copy) adder (note the MOV instead of a LEA) to..
 0x0078 MOVL	AX, (SP)		;; ..the top of the stack (argument #1)
@@ -199,16 +229,16 @@ If the receiver is still on the stack and its size is sufficiently small that it
 0x008a CALL	"".Adder.AddVal(SB)
 ```
 
-Boring (although efficient). Let's move on to case B.
+Скучно (хотя и эффективно). Перейдём к случаю B.
 
-**Case B: The receiver is on the heap**
+**Случай B: получатель находится в куче**
 
-If the receiver has escaped to the heap then the compiler has to take a cleverer route: it generates a new method (with a pointer receiver, this time) that wraps `"".Adder.AddVal`, and replaces the original call to `"".Adder.AddVal` (the wrappee) with a call to `"".(*Adder).AddVal` (the wrapper).  
-The wrapper's sole mission, then, is to make sure that the receiver gets properly dereferenced before being passed to the wrappee, and that any arguments and return values involved are properly copied back and forth between the caller and the wrappee.
+Если получатель сбежал в кучу, компилятору приходится идти более хитрым путём: он генерирует новый метод (на этот раз с получателем-указателем), который оборачивает `"".Adder.AddVal`, и заменяет исходный вызов `"".Adder.AddVal` (оборачиваемого) вызовом `"".(*Adder).AddVal` (обёртки).  
+Единственная задача обёртки, таким образом, — убедиться, что получатель корректно разыменован перед передачей оборачиваемому методу, и что все задействованные аргументы и возвращаемые значения корректно копируются туда и обратно между вызывающей стороной и оборачиваемым методом.
 
-(*NOTE: In assembly outputs, these wrapper methods are marked as `<autogenerated>`.*)
+(*ПРИМЕЧАНИЕ: в ассемблерном выводе такие методы-обёртки помечены как `<autogenerated>`.*)
 
-Here's an annotated listing of the generated wrapper that should hopefully clear things up a bit:
+Вот аннотированный листинг сгенерированной обёртки, который, надеюсь, немного прояснит ситуацию:
 ```Assembly
 0x0000 TEXT	"".(*Adder).AddVal(SB), DUPOK|WRAPPER, $32-24
   ;; ...omitted preambles...
@@ -239,13 +269,15 @@ Here's an annotated listing of the generated wrapper that should hopefully clear
   ;; ...omitted epilogues...
 ```
 
-Obviously, this kind of wrapper can induce quite a bit of overhead considering all the copying that needs to be done in order to pass the arguments back and forth; especially if the wrappee is just a few instructions.  
-Fortunately, in practice, the compiler would have inlined the wrappee directly into the wrapper to amortize these costs (when feasible, at least).
+Очевидно, такая обёртка может вносить довольно заметные накладные расходы, учитывая всё копирование, необходимое для передачи аргументов туда и обратно; особенно если оборачиваемый метод состоит всего из нескольких инструкций.  
+К счастью, на практике компилятор встроил бы (inline) оборачиваемый метод прямо в обёртку, чтобы амортизировать эти затраты (по крайней мере, когда это возможно).
 
-Note the `WRAPPER` directive in the definition of the symbol, which indicates that this method shouldn't appear in backtraces (so as not to confuse the end-user), nor should it be able to recover from panics that might be thrown by the wrappee.
+Обратите внимание на директиву `WRAPPER` в определении символа, которая указывает, что этот метод не должен появляться в трассировках стека (чтобы не запутать конечного пользователя), а также не должен иметь возможности восстанавливаться (recover) после паник, которые может выбросить оборачиваемый метод.
 > WRAPPER: This is a wrapper function and should not count as disabling recover.
 
-The `runtime.panicwrap` function, which throws a panic if the wrapper's receiver is `nil`, is pretty self-explanatory; here's its complete listing for reference ([src/runtime/error.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/error.go#L132-L157)):
+WRAPPER: это функция-обёртка, и она не должна считаться отключающей recover.
+
+Функция `runtime.panicwrap`, которая выбрасывает панику, если получатель обёртки равен `nil`, говорит сама за себя; вот её полный листинг для справки ([src/runtime/error.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/error.go#L132-L157)):
 ```Go
 // panicwrap generates a panic for a call to a wrapped value method
 // with a nil pointer receiver.
@@ -279,19 +311,19 @@ func panicwrap() {
 }
 ```
 
-That's all for function and method calls, we'll now focus on the main course: interfaces.
+На этом с вызовами функций и методов всё, теперь сосредоточимся на основном блюде: интерфейсах.
 
-## Anatomy of an interface
+## Анатомия интерфейса
 
-### Overview of the datastructures
+### Обзор структур данных
 
-Before we can understand how they work, we first need to build a mental model of the datastructures that make up interfaces and how they're laid out in memory.  
-To that end, we'll have a quick peek into the runtime package to see what an interface actually looks like from the standpoint of the Go implementation.
+Прежде чем мы сможем понять, как они работают, нам сначала нужно построить мысленную модель структур данных, из которых состоят интерфейсы, и того, как они расположены в памяти.  
+Для этого мы бегло заглянем в пакет runtime, чтобы увидеть, как на самом деле выглядит интерфейс с точки зрения реализации Go.
 
-**The `iface` structure**
+**Структура `iface`**
 
-`iface` is the root type that represents an interface within the runtime ([src/runtime/runtime2.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/runtime2.go#L143-L146)).  
-Its definition goes like this:
+`iface` — это корневой тип, который представляет интерфейс внутри среды выполнения ([src/runtime/runtime2.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/runtime2.go#L143-L146)).  
+Его определение выглядит так:
 ```Go
 type iface struct { // 16 bytes on a 64bit arch
     tab  *itab
@@ -299,15 +331,15 @@ type iface struct { // 16 bytes on a 64bit arch
 }
 ```
 
-An interface is thus a very simple structure that maintains 2 pointers:
-- `tab` holds the address of an `itab` object, which embeds the datastructures that describe both the type of the interface as well as the type of the data it points to.
-- `data` is a raw (i.e. `unsafe`) pointer to the value held by the interface.
+Таким образом, интерфейс — это очень простая структура, хранящая 2 указателя:
+- `tab` содержит адрес объекта `itab`, который включает в себя структуры данных, описывающие как тип интерфейса, так и тип данных, на которые он указывает.
+- `data` — это «сырой» (т.е. `unsafe`) указатель на значение, хранящееся в интерфейсе.
 
-While extremely simple, this definition already gives us some valuable information: since interfaces can only hold pointers, *any concrete value that we wrap into an interface will have to have its address taken*.  
-More often than not, this will result in a heap allocation as the compiler takes the conservative route and forces the receiver to escape.  
-This holds true even for scalar types!
+Несмотря на чрезвычайную простоту, это определение уже даёт нам ценную информацию: поскольку интерфейсы могут хранить только указатели, *у любого конкретного значения, которое мы оборачиваем в интерфейс, придётся взять адрес*.  
+Чаще всего это приводит к выделению памяти в куче, поскольку компилятор выбирает консервативный путь и заставляет получатель сбежать в кучу.  
+Это справедливо даже для скалярных типов!
 
-We can prove that with a few lines of code ([escape.go](./escape.go)):
+Мы можем доказать это несколькими строками кода ([escape.go](./escape.go)):
 ```Go
 type Addifier interface{ Add(a, b int32) int32 }
 
@@ -327,7 +359,7 @@ escape.go:13:10: Addifier(adder) escapes to heap
 # ...
 ```
 
-One could even visualize the resulting heap allocation using a simple benchmark ([escape_test.go](./escape_test.go)):
+Можно даже наглядно увидеть получающееся выделение памяти в куче с помощью простого бенчмарка ([escape_test.go](./escape_test.go)):
 ```Go
 func BenchmarkDirect(b *testing.B) {
     adder := Adder{id: 6754}
@@ -355,14 +387,14 @@ BenchmarkDirect-8      	2000000000	         1.60 ns/op	       0 B/op	       0 al
 BenchmarkInterface-8   	100000000	         15.0 ns/op	       4 B/op	       1 allocs/op
 ```
 
-We can clearly see how each time we create a new `Addifier` interface and initialize it with our `adder` variable, a heap allocation of `sizeof(Adder)` actually takes place. 
-Later in this chapter, we'll see how even simple scalar types can lead to heap allocations when used with interfaces.
+Мы ясно видим, как каждый раз, когда мы создаём новый интерфейс `Addifier` и инициализируем его нашей переменной `adder`, на самом деле происходит выделение в куче размером `sizeof(Adder)`. 
+Позже в этой главе мы увидим, как даже простые скалярные типы могут приводить к выделениям памяти в куче при использовании с интерфейсами.
 
-Let's turn our attention towards the next datastructure: `itab`.
+Обратим внимание на следующую структуру данных: `itab`.
 
-**The `itab` structure**
+**Структура `itab`**
 
-`itab` is defined thusly ([src/runtime/runtime2.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/runtime2.go#L648-L658)):
+`itab` определена так ([src/runtime/runtime2.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/runtime2.go#L648-L658)):
 ```Go
 type itab struct { // 40 bytes on a 64bit arch
     inter *interfacetype
@@ -373,23 +405,23 @@ type itab struct { // 40 bytes on a 64bit arch
 }
 ```
 
-An `itab` is the heart & brain of an interface.  
+`itab` — это сердце и мозг интерфейса.  
 
-First, it embeds a `_type`, which is the internal representation of any Go type within the runtime.  
-A `_type` describes every facets of a type: its name, its characteristics (e.g. size, alignment...), and to some extent, even how it behaves (e.g. comparison, hashing...)!  
-In this instance, the `_type` field describes the type of the value held by the interface, i.e. the value that the `data` pointer points to.
+Во-первых, она включает в себя `_type` — внутреннее представление любого типа Go в среде выполнения.  
+`_type` описывает все грани типа: его имя, его характеристики (например, размер, выравнивание...) и в некоторой степени даже то, как он себя ведёт (например, сравнение, хеширование...)!  
+В данном случае поле `_type` описывает тип значения, хранящегося в интерфейсе, т.е. значения, на которое указывает указатель `data`.
 
-Second, we find a pointer to an `interfacetype`, which is merely a wrapper around `_type` with some extra information that are specific to interfaces.  
-As you'd expect, the `inter` field describes the type of the interface itself.
+Во-вторых, мы находим указатель на `interfacetype`, который является просто обёрткой вокруг `_type` с некоторой дополнительной информацией, специфичной для интерфейсов.  
+Как и следовало ожидать, поле `inter` описывает тип самого интерфейса.
 
-Finally, the `fun` array holds the function pointers that make up the virtual/dispatch table of the interface.  
-Notice the comment that says `// variable sized`, meaning that the size with which this array is declared is *irrelevant*.  
-We'll see later in this chapter that the compiler is responsible for allocating the memory that backs this array, and does so independently of the size indicated here. Likewise, the runtime always accesses this array using raw pointers, thus bounds-checking does not apply here.
+Наконец, массив `fun` содержит указатели на функции, составляющие виртуальную таблицу (таблицу диспетчеризации) интерфейса.  
+Обратите внимание на комментарий `// variable sized`, означающий, что размер, с которым объявлен этот массив, *не имеет значения*.  
+Позже в этой главе мы увидим, что компилятор отвечает за выделение памяти под этот массив и делает это независимо от указанного здесь размера. Аналогично, среда выполнения всегда обращается к этому массиву через «сырые» указатели, поэтому проверка границ здесь не применяется.
 
-**The `_type` structure**
+**Структура `_type`**
 
-As we said above, the `_type` structure gives a complete description of a Go type.  
-It's defined as such ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L25-L43)):
+Как мы сказали выше, структура `_type` даёт полное описание типа Go.  
+Она определена так ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L25-L43)):
 ```Go
 type _type struct { // 48 bytes on a 64bit arch
     size       uintptr
@@ -409,19 +441,19 @@ type _type struct { // 48 bytes on a 64bit arch
 }
 ```
 
-Thankfully, most of these fields are quite self-explanatory.
+К счастью, назначение большинства этих полей вполне очевидно.
 
-The `nameOff` & `typeOff` types are `int32` offsets into the metadata embedded into the final executable by the linker. This metadata is loaded into `runtime.moduledata` structures at run time ([src/runtime/symtab.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/symtab.go#L352-L393)), which should look fairly similar if you've ever had to look at the content of an ELF file.  
-The runtime provide helpers that implement the necessary logic for following these offsets through the `moduledata` structures, such as e.g. `resolveNameOff` ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L168-L196)) and `resolveTypeOff` ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L202-L236)):
+Типы `nameOff` и `typeOff` — это смещения `int32` в метаданных, встроенных компоновщиком в итоговый исполняемый файл. Эти метаданные загружаются в структуры `runtime.moduledata` во время выполнения ([src/runtime/symtab.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/symtab.go#L352-L393)), которые должны показаться довольно знакомыми, если вам когда-либо приходилось изучать содержимое ELF-файла.  
+Среда выполнения предоставляет вспомогательные функции, реализующие необходимую логику для следования этим смещениям через структуры `moduledata`, например `resolveNameOff` ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L168-L196)) и `resolveTypeOff` ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L202-L236)):
 ```Go
 func resolveNameOff(ptrInModule unsafe.Pointer, off nameOff) name {}
 func resolveTypeOff(ptrInModule unsafe.Pointer, off typeOff) *_type {}
 ```
-I.e., assuming `t` is a `_type`, calling `resolveTypeOff(t, t.ptrToThis)` returns a copy of `t`.
+Т.е., если `t` — это `_type`, вызов `resolveTypeOff(t, t.ptrToThis)` возвращает копию `t`.
 
-**The `interfacetype` structure**
+**Структура `interfacetype`**
 
-Finally, here's the `interfacetype` structure ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L342-L346)):
+Наконец, вот структура `interfacetype` ([src/runtime/type.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/type.go#L342-L346)):
 ```Go
 type interfacetype struct { // 80 bytes on a 64bit arch
     typ     _type
@@ -435,12 +467,12 @@ type imethod struct {
 }
 ```
 
-As mentioned, an `interfacetype` is just a wrapper around a `_type` with some extra interface-specific metadata added on top.  
-In the current implementation, this metadata is mostly composed of a list of offsets that points to the respective names and types of the methods exposed by the interface (`[]imethod`).
+Как уже упоминалось, `interfacetype` — это просто обёртка вокруг `_type` с некоторыми дополнительными метаданными, специфичными для интерфейсов.  
+В текущей реализации эти метаданные в основном состоят из списка смещений, указывающих на соответствующие имена и типы методов, предоставляемых интерфейсом (`[]imethod`).
 
-**Conclusion**
+**Итог**
 
-Here's an overview of what an `iface` looks like when represented with all of its sub-types inlined; this hopefully should help connect all the dots:
+Вот обзор того, как выглядит `iface`, если представить его со всеми встроенными подтипами; надеюсь, это поможет связать всё воедино:
 ```Go
 type iface struct { // `iface`
     tab *struct { // `itab`
@@ -485,14 +517,14 @@ type iface struct { // `iface`
 }
 ```
 
-This section glossed over the different data-types that make up an interface to help us to start building a mental model of the various cogs involved in the overall machinery, and how they all work with each other.  
-In the next section, we'll learn how these datastructures actually get computed.
+В этом разделе мы бегло прошлись по различным типам данных, из которых состоит интерфейс, чтобы начать строить мысленную модель различных шестерёнок общего механизма и того, как они взаимодействуют друг с другом.  
+В следующем разделе мы узнаем, как эти структуры данных на самом деле вычисляются.
 
-### Creating an interface
+### Создание интерфейса
 
-Now that we've had a quick look at all the datastructures involved, we'll focus on how they actually get allocated and initiliazed.
+Теперь, когда мы бегло взглянули на все задействованные структуры данных, сосредоточимся на том, как они на самом деле выделяются и инициализируются.
 
-Consider the following program ([iface.go](./iface.go)):
+Рассмотрим следующую программу ([iface.go](./iface.go)):
 ```Go
 type Mather interface {
     Add(a, b int32) int32
@@ -516,13 +548,13 @@ func main() {
 }
 ```
 
-*NOTE: For the remainder of this chapter, we will denote an interface `I` that holds a type `T` as `<I,T>`. E.g. `Mather(Adder{id: 6754})` instantiates an `iface<Mather, Adder>`.*
+*ПРИМЕЧАНИЕ: в оставшейся части этой главы мы будем обозначать интерфейс `I`, содержащий тип `T`, как `<I,T>`. Например, `Mather(Adder{id: 6754})` создаёт экземпляр `iface<Mather, Adder>`.*
 
-Let's zoom in on the instantiation of `iface<Mather, Adder>`:
+Давайте присмотримся к созданию экземпляра `iface<Mather, Adder>`:
 ```Go
 m := Mather(Adder{id: 6754})
 ```
-This single line of Go code actually sets off quite a bit of machinery, as the assembly listing generated by the compiler can attest:  
+Эта единственная строка кода на Go на самом деле приводит в действие довольно сложный механизм, о чём свидетельствует ассемблерный листинг, сгенерированный компилятором:  
 ```Assembly
 ;; part 1: allocate the receiver
 0x001d MOVL	$6754, ""..autotmp_1+36(SP)
@@ -537,37 +569,37 @@ This single line of Go code actually sets off quite a bit of machinery, as the a
 0x0044 MOVQ	24(SP), CX
 ```
 
-As you can see, we've splitted the output into three logical parts.
+Как видите, мы разбили вывод на три логические части.
 
-**Part 1: Allocate the receiver**
+**Часть 1: Выделение получателя**
 
 ```Assembly
 0x001d MOVL	$6754, ""..autotmp_1+36(SP)
 ```
 
-A constant decimal value of `6754`, corresponding to the ID of our `Adder`, is stored at the beginning of the current stack-frame.  
-It's stored there so that the compiler will later be able to reference it by its address; we'll see why in part 3.
+Константное десятичное значение `6754`, соответствующее ID нашего `Adder`, сохраняется в начале текущего фрейма стека.  
+Оно сохраняется там для того, чтобы позже компилятор мог сослаться на него по адресу; зачем — мы увидим в части 3.
 
-**Part 2: Set up the itab**
+**Часть 2: Настройка itab**
 
 ```Assembly
 0x0025 LEAQ	go.itab."".Adder,"".Mather(SB), AX
 0x002c MOVQ	AX, (SP)
 ```
 
-It looks like the compiler has already created the necessary `itab` for representing our `iface<Mather, Adder>` interface, and made it available to us via a global symbol: `go.itab."".Adder,"".Mather`.  
+Похоже, компилятор уже создал необходимую `itab` для представления нашего интерфейса `iface<Mather, Adder>` и сделал её доступной через глобальный символ: `go.itab."".Adder,"".Mather`.  
 
-We're in the process of building an `iface<Mather, Adder>` interface and, in order to do so, we're loading the effective address of this global `go.itab."".Adder,"".Mather` symbol at the top of the current stack-frame.  
-Once again, we'll see why in part 3.
+Мы находимся в процессе построения интерфейса `iface<Mather, Adder>` и для этого загружаем эффективный адрес глобального символа `go.itab."".Adder,"".Mather` на вершину текущего фрейма стека.  
+И снова, зачем — мы увидим в части 3.
 
-Semantically, this gives us something along the lines of the following pseudo-code:
+Семантически это даёт нам что-то вроде следующего псевдокода:
 ```Go
 tab := getSymAddr(`go.itab.main.Adder,main.Mather`).(*itab)
 ```
-That's half of our interface right there!
+Вот и половина нашего интерфейса!
 
-Now, while we're at it, let's have a deeper look at that `go.itab."".Adder,"".Mather` symbol.  
-As usual, the `-S` flag of the compiler can tell us a lot:
+А теперь, раз уж мы здесь, давайте подробнее рассмотрим символ `go.itab."".Adder,"".Mather`.  
+Как обычно, флаг компилятора `-S` может многое нам рассказать:
 ```
 $ GOOS=linux GOARCH=amd64 go tool compile -S iface.go | grep -A 7 '^go.itab."".Adder,"".Mather'
 go.itab."".Adder,"".Mather SRODATA dupok size=40
@@ -580,29 +612,29 @@ go.itab."".Adder,"".Mather SRODATA dupok size=40
     rel 32+8 t=1 "".(*Adder).Sub+0
 ```
 
-Neat. Let's analyze this piece by piece.
+Отлично. Разберём это по частям.
 
-The first piece declares the symbol and its attributes:
+Первая часть объявляет символ и его атрибуты:
 ```
 go.itab."".Adder,"".Mather SRODATA dupok size=40
 ```
-As usual, since we're looking directly at the intermediate object file generated by the compiler (i.e. the linker hasn't run yet), symbol names are still missing package names. Nothing new on that front.  
-Other than that, what we've got here is a 40-byte global object symbol that will be stored in the `.rodata` section of our binary.
+Как обычно, поскольку мы смотрим непосредственно на промежуточный объектный файл, сгенерированный компилятором (т.е. компоновщик ещё не запускался), в именах символов всё ещё отсутствуют имена пакетов. Здесь ничего нового.  
+Помимо этого, перед нами 40-байтовый глобальный объектный символ, который будет храниться в секции `.rodata` нашего бинарного файла.
 
-Note the `dupok` directive, which tells the linker that it is legal for this symbol to appear multiple times at link-time: the linker will have to arbitrarily choose one of them over the others.  
-What makes the Go authors think that this symbol might end up duplicated, I'm not sure. Feel free to file an issue if you know more.  
-*[UPDATE: We've discussed about this matter in [issue #7: How you can get duplicated go.itab interface definitions](https://github.com/teh-cmc/go-internals/issues/7).]*
+Обратите внимание на директиву `dupok`, которая сообщает компоновщику, что этот символ может легально встречаться несколько раз во время компоновки: компоновщику придётся произвольно выбрать один из них.  
+Почему авторы Go считают, что этот символ может оказаться продублирован, я не уверен. Не стесняйтесь создать issue, если знаете больше.  
+*[ОБНОВЛЕНИЕ: мы обсудили этот вопрос в [issue #7: How you can get duplicated go.itab interface definitions](https://github.com/teh-cmc/go-internals/issues/7).]*
 
-The second piece is a hexdump of the 40 bytes of data associated with the symbol. I.e., it's a serialized representation of an `itab` structure:
+Вторая часть — это шестнадцатеричный дамп 40 байт данных, связанных с символом. Т.е. это сериализованное представление структуры `itab`:
 ```
 0x0000 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  ................
 0x0010 8a 3d 5f 61 00 00 00 00 00 00 00 00 00 00 00 00  .=_a............
 0x0020 00 00 00 00 00 00 00 00                          ........
 ```
-As you can see, most of this data is just a bunch of zeros at this point. The linker will take care of filling them up, as we'll see in a minute.
+Как видите, на данный момент эти данные — в основном просто куча нулей. Компоновщик позаботится об их заполнении, как мы увидим через минуту.
 
-Notice how, among all these zeros, 4 bytes actually have been set though, at offset `0x10+4`.  
-If we take a look back at the declaration of the `itab` structure and annotate the respective offsets of its fields:
+Заметьте, однако, что среди всех этих нулей 4 байта всё же установлены — по смещению `0x10+4`.  
+Если мы вернёмся к объявлению структуры `itab` и подпишем соответствующие смещения её полей:
 ```Go
 type itab struct { // 40 bytes on a 64bit arch
     inter *interfacetype // offset 0x00 ($00)
@@ -613,9 +645,9 @@ type itab struct { // 40 bytes on a 64bit arch
 			 // offset 0x20 ($32)
 }
 ```
-We see that offset `0x10+4` matches the `hash uint32` field: i.e., the hash value that corresponds to our `main.Adder` type is already right there in our object file.
+Мы увидим, что смещение `0x10+4` соответствует полю `hash uint32`: т.е. хеш, соответствующий нашему типу `main.Adder`, уже находится прямо в нашем объектном файле.
 
-The third and final piece lists a bunch of relocation directives for the linker:
+Третья и последняя часть перечисляет набор директив перемещения (relocation) для компоновщика:
 ```
 rel 0+8 t=1 type."".Mather+0
 rel 8+8 t=1 type."".Adder+0
@@ -623,11 +655,11 @@ rel 24+8 t=1 "".(*Adder).Add+0
 rel 32+8 t=1 "".(*Adder).Sub+0
 ```
 
-`rel 0+8 t=1 type."".Mather+0` tells the linker to fill up the first 8 bytes (`0+8`) of the contents with the address of the global object symbol `type."".Mather`.  
-`rel 8+8 t=1 type."".Adder+0` then fills the next 8 bytes with the address of `type."".Adder`, and so on and so forth.
+`rel 0+8 t=1 type."".Mather+0` говорит компоновщику заполнить первые 8 байт (`0+8`) содержимого адресом глобального объектного символа `type."".Mather`.  
+`rel 8+8 t=1 type."".Adder+0` затем заполняет следующие 8 байт адресом `type."".Adder`, и так далее.
 
-Once the linker has done its job and followed all of these directives, our 40-byte serialized `itab` will be complete.  
-Overall, we're now looking at something akin to the following pseudo-code:
+Как только компоновщик выполнит свою работу и обработает все эти директивы, наша 40-байтовая сериализованная `itab` будет завершена.  
+В целом сейчас мы имеем что-то похожее на следующий псевдокод:
 ```Go
 tab := getSymAddr(`go.itab.main.Adder,main.Mather`).(*itab)
 
@@ -643,9 +675,9 @@ tab.fun[0] = getSymAddr(`main.(*Adder).Add`).(uintptr)
 tab.fun[1] = getSymAddr(`main.(*Adder).Sub`).(uintptr)
 ```
 
-We've got ourselves a ready-to-use `itab`, now if we just had some data to along with it, that'd make for a nice, complete interface.
+У нас есть готовая к использованию `itab`; если бы к ней ещё прилагались какие-то данные, получился бы хороший, законченный интерфейс.
 
-**Part 3: Set up the data**
+**Часть 3: Настройка данных**
 
 ```Assembly
 0x0030 LEAQ	""..autotmp_1+36(SP), AX
@@ -655,11 +687,11 @@ We've got ourselves a ready-to-use `itab`, now if we just had some data to along
 0x0044 MOVQ	24(SP), CX
 ```
 
-Remember from part 1 that the top of the stack `(SP)` currently holds the address of `go.itab."".Adder,"".Mather` (argument #1).  
-Also remember from part 2 that we had stored a `$6754` decimal constant in `""..autotmp_1+36(SP)`: we now load the effective address of this constant just below the top of the stack-frame, at 8(SP) (argument #2).
+Вспомним из части 1, что вершина стека `(SP)` сейчас содержит адрес `go.itab."".Adder,"".Mather` (аргумент #1).  
+Также вспомним из части 2, что мы сохранили десятичную константу `$6754` в `""..autotmp_1+36(SP)`: теперь мы загружаем эффективный адрес этой константы чуть ниже вершины фрейма стека, в 8(SP) (аргумент #2).
 
-These two pointers are the two arguments that we pass into `runtime.convT2I32`, which will apply the final touches of glue to create and return our complete interface.  
-Let's have a closer look at it ([src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L433-L451)):
+Эти два указателя — два аргумента, которые мы передаём в `runtime.convT2I32`, который нанесёт последние штрихи, чтобы создать и вернуть наш законченный интерфейс.  
+Давайте рассмотрим её поближе ([src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L433-L451)):
 ```Go
 func convT2I32(tab *itab, elem unsafe.Pointer) (i iface) {
     t := tab._type
@@ -677,16 +709,16 @@ func convT2I32(tab *itab, elem unsafe.Pointer) (i iface) {
 }
 ```
 
-So `runtime.convT2I32` does 4 things:
-1. It creates a new `iface` structure `i` (to be pedantic, its caller creates it.. same difference).
-2. It assigns the `itab` pointer we just gave it to `i.tab`.
-3. It **allocates a new object of type `i.tab._type` on the heap**, then copy the value pointed to by the second argument `elem` into that new object.
-4. It returns the final interface.
+Итак, `runtime.convT2I32` делает 4 вещи:
+1. Создаёт новую структуру `iface` `i` (если быть педантичным, её создаёт вызывающая сторона.. но это не важно).
+2. Присваивает только что переданный ей указатель на `itab` в `i.tab`.
+3. **Выделяет в куче новый объект типа `i.tab._type`**, затем копирует значение, на которое указывает второй аргумент `elem`, в этот новый объект.
+4. Возвращает итоговый интерфейс.
 
-This process is quite straightforward overall, although the 3rd step does involve some tricky implementation details in this specific case, which are caused by the fact that our `Adder` type is effectively a scalar type.  
-We'll look at the interactions of scalar types and interfaces in more details in the section about [the special cases of interfaces](#interface-holding-a-scalar-type).
+В целом этот процесс довольно прост, хотя 3-й шаг в данном конкретном случае включает некоторые хитрые детали реализации, вызванные тем, что наш тип `Adder` фактически является скалярным типом.  
+Мы подробнее рассмотрим взаимодействие скалярных типов и интерфейсов в разделе об [особых случаях интерфейсов](#интерфейс-содержащий-скалярный-тип).
 
-Conceptually, we've now accomplished the following (pseudo-code):
+Концептуально мы добились следующего (псевдокод):
 ```Go
 tab := getSymAddr(`go.itab.main.Adder,main.Mather`).(*itab)
 elem := getSymAddr(`""..autotmp_1+36(SP)`).(*int32)
@@ -698,7 +730,7 @@ assert(*(*int32)(i.data) == 6754) // same value..
 assert((*int32)(i.data) != elem)  // ..but different (al)locations!
 ```
 
-To summarize all that just went down, here's a complete, annotated version of the assembly code for all 3 parts:
+Чтобы подвести итог всему произошедшему, вот полная аннотированная версия ассемблерного кода для всех 3 частей:
 ```Assembly
 0x001d MOVL	$6754, ""..autotmp_1+36(SP)         ;; create an addressable $6754 value at 36(SP)
 0x0025 LEAQ	go.itab."".Adder,"".Mather(SB), AX  ;; set up go.itab."".Adder,"".Mather..
@@ -709,13 +741,13 @@ To summarize all that just went down, here's a complete, annotated version of th
 0x003f MOVQ	16(SP), AX                          ;; AX now holds i.tab (go.itab."".Adder,"".Mather)
 0x0044 MOVQ	24(SP), CX                          ;; CX now holds i.data (&$6754, somewhere on the heap)
 ```
-Keep in mind that all of this started with just one single line: `m := Mather(Adder{id: 6754})`.
+Помните, что всё это началось с одной-единственной строки: `m := Mather(Adder{id: 6754})`.
 
-We finally got ourselves a complete, working interface.
+Наконец-то у нас есть законченный, работающий интерфейс.
 
-### Reconstructing an `itab` from an executable
+### Восстановление `itab` из исполняемого файла
 
-In the previous section, we dumped the contents of `go.itab."".Adder,"".Mather` directly from the object files generated by the compiler and ended up looking at what was mostly a blob of zeros (except for the `hash` value):
+В предыдущем разделе мы выгрузили содержимое `go.itab."".Adder,"".Mather` непосредственно из объектных файлов, сгенерированных компилятором, и в итоге увидели в основном набор нулей (за исключением значения `hash`):
 ```
 $ GOOS=linux GOARCH=amd64 go tool compile -S iface.go | grep -A 3 '^go.itab."".Adder,"".Mather'
 go.itab."".Adder,"".Mather SRODATA dupok size=40
@@ -724,14 +756,14 @@ go.itab."".Adder,"".Mather SRODATA dupok size=40
     0x0020 00 00 00 00 00 00 00 00                          ........
 ```
 
-To get a better picture of how the data is laid out into the final executable produced by the linker, we'll walk through the generated ELF file and manually reconstruct the bytes that make up the `itab` of our `iface<Mather, Adder>`.  
-Hopefully, this'll enable us to observe what our `itab` looks like once the linker has done its job.
+Чтобы лучше понять, как данные располагаются в итоговом исполняемом файле, созданном компоновщиком, мы пройдёмся по сгенерированному ELF-файлу и вручную восстановим байты, составляющие `itab` нашего `iface<Mather, Adder>`.  
+Надеюсь, это позволит нам увидеть, как выглядит наша `itab` после того, как компоновщик сделал свою работу.
 
-First things first, let's build the `iface` binary: `GOOS=linux GOARCH=amd64 go build -o iface.bin iface.go`.
+Первым делом соберём бинарный файл `iface`: `GOOS=linux GOARCH=amd64 go build -o iface.bin iface.go`.
 
-**Step 1: Find `.rodata`**
+**Шаг 1: Найти `.rodata`**
 
-Let's print the section headers in search of `.rodata`, `readelf` can help with that:
+Выведем заголовки секций в поисках `.rodata`; в этом нам поможет `readelf`:
 ```Bash
 $ readelf -St -W iface.bin
 There are 22 section headers, starting at offset 0x190:
@@ -751,7 +783,7 @@ Section Headers:
        [0000000000000002]: ALLOC
 ## ...omitted rest of output...
 ```
-What we really need here is the (decimal) offset of the section, so let's apply some pipe-foo:
+Что нам действительно нужно — это (десятичное) смещение секции, так что применим немного магии конвейеров:
 ```Bash
 $ readelf -St -W iface.bin | \
   grep -A 1 .rodata | \
@@ -761,17 +793,17 @@ $ readelf -St -W iface.bin | \
 315392
 ```
 
-Which means that `fseek`-ing 315392 bytes into our binary should place us right at the start of the `.rodata` section.  
-Now what we need to do is map this file location to a virtual-memory address.
+Это означает, что `fseek` на 315392 байт в нашем бинарном файле должен поставить нас прямо в начало секции `.rodata`.  
+Теперь нам нужно сопоставить эту позицию в файле с адресом в виртуальной памяти.
 
-**Step 2: Find the virtual-memory address (VMA) of `.rodata`**
+**Шаг 2: Найти адрес в виртуальной памяти (VMA) секции `.rodata`**
 
-The VMA is the virtual address at which the section will be mapped once the binary has been loaded in memory by the OS. I.e., this is the address that we'll use to reference a symbol at runtime.
+VMA — это виртуальный адрес, по которому секция будет отображена после того, как ОС загрузит бинарный файл в память. Т.е. это адрес, который мы будем использовать для обращения к символу во время выполнения.
 
-The reason we care about the VMA in this case is that we cannot directly ask `readelf` or `objdump` for the offset of a specific symbol (AFAIK). What we can do, on the other hand, is ask for the VMA of a specific symbol.  
-Coupled with some simple maths, we should be able to build a mapping between VMAs and offsets and finally find the offsets of the symbols that we're looking for.
+Причина, по которой нас в данном случае интересует VMA, в том, что мы не можем напрямую спросить у `readelf` или `objdump` смещение конкретного символа (насколько мне известно). Зато мы можем спросить VMA конкретного символа.  
+В сочетании с простой арифметикой мы сможем построить соответствие между VMA и смещениями и наконец найти смещения нужных нам символов.
 
-Finding the VMA of `.rodata` is no different than finding its offset, it's just a different column is all:
+Найти VMA секции `.rodata` ничуть не сложнее, чем найти её смещение, просто это другой столбец:
 ```Bash
 $ readelf -St -W iface.bin | \
   grep -A 1 .rodata | \
@@ -781,23 +813,23 @@ $ readelf -St -W iface.bin | \
 4509696
 ```
 
-So here's what we know so far: the `.rodata` section is located at offset `$315392` (= `0x04d000`) into the ELF file, which will be mapped at virtual address `$4509696` (= `0x44d000`) at run time.
+Итак, вот что мы знаем на данный момент: секция `.rodata` расположена по смещению `$315392` (= `0x04d000`) в ELF-файле и будет отображена по виртуальному адресу `$4509696` (= `0x44d000`) во время выполнения.
 
-Now we need the VMA as well as the size of the symbol we're looking for:
-- Its VMA will (indirectly) allow us to locate it within the executable.
-- Its size will tell us how much data to extract once we've found the correct offset.
+Теперь нам нужны VMA и размер искомого символа:
+- Его VMA (косвенно) позволит нам найти его внутри исполняемого файла.
+- Его размер скажет нам, сколько данных извлечь, когда мы найдём правильное смещение.
 
-**Step 3: Find the VMA & size of `go.itab.main.Adder,main.Mather`**
+**Шаг 3: Найти VMA и размер `go.itab.main.Adder,main.Mather`**
 
-`objdump` has those available for us.
+`objdump` предоставит их нам.
 
-First, find the symbol:
+Сначала найдём символ:
 ```Bash
 $ objdump -t -j .rodata iface.bin | grep "go.itab.main.Adder,main.Mather"
 0000000000475140 g     O .rodata	0000000000000028 go.itab.main.Adder,main.Mather
 ```
 
-Then, get its VMA in decimal form:
+Затем получим его VMA в десятичном виде:
 ```Bash
 $ objdump -t -j .rodata iface.bin | \
   grep "go.itab.main.Adder,main.Mather" | \
@@ -806,7 +838,7 @@ $ objdump -t -j .rodata iface.bin | \
 4673856
 ```
 
-And finally, get its size in decimal form:
+И наконец, получим его размер в десятичном виде:
 ```Bash
 $ objdump -t -j .rodata iface.bin | \
   grep "go.itab.main.Adder,main.Mather" | \
@@ -815,13 +847,13 @@ $ objdump -t -j .rodata iface.bin | \
 40
 ```
 
-So `go.itab.main.Adder,main.Mather` will be mapped at virtual address `$4673856` (= `0x475140`) at run time, and has a size of 40 bytes (which we already knew, as it's the size of an `itab` structure).
+Итак, `go.itab.main.Adder,main.Mather` будет отображён по виртуальному адресу `$4673856` (= `0x475140`) во время выполнения и имеет размер 40 байт (что мы уже знали, так как это размер структуры `itab`).
 
-**Step 4: Find & extract `go.itab.main.Adder,main.Mather`**
+**Шаг 4: Найти и извлечь `go.itab.main.Adder,main.Mather`**
 
-We now have all the elements we need in order to locate `go.itab.main.Adder,main.Mather` within our binary.  
+Теперь у нас есть все элементы, необходимые для того, чтобы найти `go.itab.main.Adder,main.Mather` в нашем бинарном файле.  
 
-Here's a reminder of what we know so far:
+Напомним, что мы знаем на данный момент:
 ```
 .rodata offset: 0x04d000 == $315392
 .rodata VMA: 0x44d000 == $4509696
@@ -830,10 +862,10 @@ go.itab.main.Adder,main.Mather VMA: 0x475140 == $4673856
 go.itab.main.Adder,main.Mather size: 0x24 = $40
 ```
 
-If `$315392` (`.rodata`'s offset) maps to $4509696 (`.rodata`'s VMA) and `go.itab.main.Adder,main.Mather`'s VMA is `$4673856`, then `go.itab.main.Adder,main.Mather`'s offset within the executable is:  
+Если `$315392` (смещение `.rodata`) соответствует $4509696 (VMA `.rodata`), а VMA `go.itab.main.Adder,main.Mather` равен `$4673856`, то смещение `go.itab.main.Adder,main.Mather` внутри исполняемого файла равно:  
 `sym.offset = sym.vma - section.vma + section.offset = $4673856 - $4509696 + $315392 = $479552`.
 
-Now that we know both the offset and size of the data, we can take out good ol' `dd` and extract the raw bytes straight out of the executable:  
+Теперь, когда мы знаем и смещение, и размер данных, мы можем достать старый добрый `dd` и извлечь «сырые» байты прямо из исполняемого файла:  
 ```Bash
 $ dd if=iface.bin of=/dev/stdout bs=1 count=40 skip=479552 2>/dev/null | hexdump
 0000000 bd20 0045 0000 0000 ed40 0045 0000 0000
@@ -842,8 +874,8 @@ $ dd if=iface.bin of=/dev/stdout bs=1 count=40 skip=479552 2>/dev/null | hexdump
 0000028
 ```
 
-This certainly does look like a clear-cut victory.. but is it, really? Maybe we've just dumped 40 totally random, unrelated bytes? Who knows?  
-There's at least one way to be sure: let's compare the type hash found in our binary dump (at offset `0x10+4` -> `0x615f3d8a`) with the one loaded by the runtime ([iface_type_hash.go](./iface_type_hash.go)):
+Это определённо выглядит как безоговорочная победа.. но так ли это на самом деле? Может, мы просто выгрузили 40 совершенно случайных, не связанных между собой байт? Кто знает?  
+Есть по крайней мере один способ убедиться: сравним хеш типа, найденный в нашем бинарном дампе (по смещению `0x10+4` -> `0x615f3d8a`), с тем, что загружает среда выполнения ([iface_type_hash.go](./iface_type_hash.go)):
 ```Go
 // simplified definitions of runtime's iface & itab types
 type iface struct {
@@ -866,14 +898,14 @@ func main() {
 }
 ```
 
-It's a match! `fmt.Printf("iface.tab.hash = %#x\n", iface.tab.hash)` gives us `0x615f3d8a`, which corresponds to the value that we've extracted from the contents of the ELF file.
+Совпадает! `fmt.Printf("iface.tab.hash = %#x\n", iface.tab.hash)` даёт нам `0x615f3d8a`, что соответствует значению, которое мы извлекли из содержимого ELF-файла.
 
-**Conclusion**
+**Итог**
 
-We've reconstructed the complete `itab` for our `iface<Mather, Adder>` interface; it's all there in the executable, just waiting to be used, and already contains all the information that the runtime will need to make the interface behave as we expect.
+Мы восстановили полную `itab` для нашего интерфейса `iface<Mather, Adder>`; всё это есть в исполняемом файле, просто ждёт своего использования и уже содержит всю информацию, которая понадобится среде выполнения, чтобы интерфейс вёл себя так, как мы ожидаем.
 
-Of course, since an `itab` is mostly composed of a bunch of pointers to other datastructures, we'd have to follow the virtual addresses present in the contents that we've extracted via `dd` in order to reconstruct the complete picture.  
-Speaking of pointers, we can now have a clear view of the virtual-table for `iface<Mather, Adder>`; here's an annotated version of the contents of `go.itab.main.Adder,main.Mather`:
+Конечно, поскольку `itab` в основном состоит из набора указателей на другие структуры данных, нам пришлось бы следовать по виртуальным адресам, присутствующим в извлечённом через `dd` содержимом, чтобы восстановить полную картину.  
+Кстати об указателях: теперь мы можем ясно увидеть виртуальную таблицу для `iface<Mather, Adder>`; вот аннотированная версия содержимого `go.itab.main.Adder,main.Mather`:
 ```Bash
 $ dd if=iface.bin of=/dev/stdout bs=1 count=40 skip=479552 2>/dev/null | hexdump
 0000000 bd20 0045 0000 0000 ed40 0045 0000 0000
@@ -894,15 +926,15 @@ $ objdump -t -j .text iface.bin | grep 000000000044c350
 000000000044c350 g     F .text	000000000000007f main.(*Adder).Sub
 ```
 
-Without surprise, the virtual table for `iface<Mather, Adder>` holds two method pointers: `main.(*Adder).add` and `main.(*Adder).sub`.  
-Well, actually, this *is* a bit surprising: we've never defined these two methods to have pointer receivers.  
-The compiler has generated these wrapper methods on our behalf (as we've described in the ["Implicit dereferencing" section](#implicit-dereferencing)) because it knows that we're going to need them: since an interface can only hold pointers, and since our `Adder` implementation of said interface only provides methods with value-receivers, we'll have to go through a wrapper at some point if we're going to call either of these methods via the virtual table of the interface.
+Неудивительно, что виртуальная таблица для `iface<Mather, Adder>` содержит два указателя на методы: `main.(*Adder).add` и `main.(*Adder).sub`.  
+Хотя на самом деле это *немного* удивительно: мы никогда не определяли эти два метода с получателями-указателями.  
+Компилятор сгенерировал эти методы-обёртки за нас (как мы описали в [разделе «Неявное разыменование»](#неявное-разыменование)), потому что знает, что они нам понадобятся: поскольку интерфейс может хранить только указатели, а наша реализация этого интерфейса типом `Adder` предоставляет только методы с получателями-значениями, в какой-то момент нам придётся пройти через обёртку, если мы собираемся вызвать любой из этих методов через виртуальную таблицу интерфейса.
 
-This should already give you a pretty good idea of how dynamic dispatch is handled at run time; which is what we will look at in the next section.
+Это уже должно дать вам довольно хорошее представление о том, как динамическая диспетчеризация обрабатывается во время выполнения; именно её мы и рассмотрим в следующем разделе.
 
-**Bonus**
+**Бонус**
 
-I've hacked up a generic bash script that you can use to dump the contents of any symbol in any section of an ELF file ([dump_sym.sh](./dump_sym.sh)):
+Я набросал универсальный bash-скрипт, который можно использовать для выгрузки содержимого любого символа в любой секции ELF-файла ([dump_sym.sh](./dump_sym.sh)):
 ```Bash
 # ./dump_sym.sh bin_path section_name sym_name
 $ ./dump_sym.sh iface.bin .rodata go.itab.main.Adder,main.Mather
@@ -917,17 +949,17 @@ go.itab.main.Adder,main.Mather SIZE: 40
 0000028
 ```
 
-I'd imagine there must exist an easier way to do what this script does, maybe some arcane flags or an obscure gem hidden inside the `binutils` distribution.. who knows.  
-If you've got some hints, don't hesitate to say so in the issues.
+Полагаю, должен существовать более простой способ сделать то, что делает этот скрипт, — может быть, какие-то загадочные флаги или малоизвестная жемчужина, спрятанная в дистрибутиве `binutils`.. кто знает.  
+Если у вас есть подсказки, не стесняйтесь сообщить о них в issues.
 
-## Dynamic dispatch
+## Динамическая диспетчеризация
 
-In this section we'll finally cover the main feature of interfaces: dynamic dispatch.  
-Specifically, we'll look at how dynamic dispatch works under the hood, and how much we got to pay for it.
+В этом разделе мы наконец рассмотрим главную особенность интерфейсов: динамическую диспетчеризацию.  
+В частности, мы посмотрим, как динамическая диспетчеризация работает «под капотом» и сколько нам приходится за неё платить.
 
-### Indirect method call on interface
+### Косвенный вызов метода интерфейса
 
-Let's have a look back at our code from earlier ([iface.go](./iface.go)):
+Вернёмся к нашему коду из предыдущих разделов ([iface.go](./iface.go)):
 ```Go
 type Mather interface {
     Add(a, b int32) int32
@@ -946,15 +978,15 @@ func main() {
 }
 ```
 
-We've already had a deeper look into most of what happens in this piece of code: how the `iface<Mather, Adder>` interface gets created, how it's laid out in the final exectutable, and how it ends up being loaded by the runtime.  
-There's only one thing left for us to look at, and that is the actual indirect method call that follows: `m.Add(10, 32)`.
+Мы уже подробно рассмотрели большую часть того, что происходит в этом фрагменте кода: как создаётся интерфейс `iface<Mather, Adder>`, как он располагается в итоговом исполняемом файле и как в итоге загружается средой выполнения.  
+Осталось рассмотреть только одно — следующий за этим собственно косвенный вызов метода: `m.Add(10, 32)`.
 
-To refresh our memory, we'll zoom in on both the creation of the interface as well as on the method call itself:
+Чтобы освежить память, присмотримся и к созданию интерфейса, и к самому вызову метода:
 ```Go
 m := Mather(Adder{id: 6754})
 m.Add(10, 32)
 ```
-Thankfully, we already have a fully annotated version of the assembly generated by the instantiation done on the first line (`m := Mather(Adder{id: 6754})`):
+К счастью, у нас уже есть полностью аннотированная версия ассемблера, сгенерированного для создания экземпляра в первой строке (`m := Mather(Adder{id: 6754})`):
 ```Assembly
 ;; m := Mather(Adder{id: 6754})
 0x001d MOVL	$6754, ""..autotmp_1+36(SP)         ;; create an addressable $6754 value at 36(SP)
@@ -966,7 +998,7 @@ Thankfully, we already have a fully annotated version of the assembly generated 
 0x003f MOVQ	16(SP), AX                          ;; AX now holds i.tab (go.itab."".Adder,"".Mather)
 0x0044 MOVQ	24(SP), CX                          ;; CX now holds i.data (&$6754, somewhere on the heap)
 ```
-And now, here's the assembly listing for the indirect method call that follows (`m.Add(10, 32)`):
+А вот ассемблерный листинг для следующего за ним косвенного вызова метода (`m.Add(10, 32)`):
 ```Assembly
 ;; m.Add(10, 32)
 0x0049 MOVQ	24(AX), AX
@@ -976,14 +1008,14 @@ And now, here's the assembly listing for the indirect method call that follows (
 0x0060 CALL	AX
 ```
 
-With the knowledge accumulated from the previous sections, these few instructions should be straightforward to understand.
+Со знаниями, накопленными в предыдущих разделах, эти несколько инструкций должны быть понятны без труда.
 
 ```Assembly
 0x0049 MOVQ	24(AX), AX
 ```
-Once `runtime.convT2I32` has returned, `AX` holds `i.tab`, which as we know is a pointer to an `itab`; and more specifically a pointer to `go.itab."".Adder,"".Mather` in this case.  
-By dereferencing `AX` and offsetting 24 bytes forward, we reach `i.tab.fun`, which corresponds to the first entry of the virtual table.  
-Here's a reminder of what the offset table for `itab` looks like:
+После возврата из `runtime.convT2I32` в `AX` находится `i.tab`, который, как мы знаем, является указателем на `itab`; а конкретнее — в данном случае указателем на `go.itab."".Adder,"".Mather`.  
+Разыменовав `AX` и сместившись на 24 байта вперёд, мы попадаем в `i.tab.fun`, что соответствует первой записи виртуальной таблицы.  
+Напомним, как выглядит таблица смещений для `itab`:
 ```Go
 type itab struct { // 32 bytes on a 64bit arch
     inter *interfacetype // offset 0x00 ($00)
@@ -995,24 +1027,24 @@ type itab struct { // 32 bytes on a 64bit arch
 }
 ```
 
-As we've seen in the previous section where we've reconstructed the final `itab` directly from the executable, `iface.tab.fun[0]` is a pointer to `main.(*Adder).add`, which is the compiler-generated wrapper-method that wraps our original value-receiver `main.Adder.add` method.
+Как мы видели в предыдущем разделе, где восстанавливали итоговую `itab` непосредственно из исполняемого файла, `iface.tab.fun[0]` — это указатель на `main.(*Adder).add`, сгенерированный компилятором метод-обёртку, который оборачивает наш исходный метод с получателем-значением `main.Adder.add`.
 
 ```Assembly
 0x004d MOVQ	$137438953482, DX
 0x0057 MOVQ	DX, 8(SP)
 ```
-We store `10` and `32` at the top of the stack, as arguments #2 & #3.
+Мы сохраняем `10` и `32` на вершине стека в качестве аргументов #2 и #3.
 
 ```Assembly
 0x005c MOVQ	CX, (SP)
 0x0060 CALL	AX
 ```
-Once `runtime.convT2I32` has returned, `CX` holds `i.data`, which is a pointer to our `Adder` instance.  
-We move this pointer to the top of stack, as argument #1, to satisfy the calling convention: the receiver for a method should always be passed as the first argument.
+После возврата из `runtime.convT2I32` в `CX` находится `i.data`, который является указателем на наш экземпляр `Adder`.  
+Мы перемещаем этот указатель на вершину стека в качестве аргумента #1, чтобы соблюсти соглашение о вызовах: получатель метода всегда должен передаваться первым аргументом.
 
-Finally, with our stack all set up, we can do the actual call.
+Наконец, когда стек полностью подготовлен, мы можем выполнить собственно вызов.
 
-We'll close this section with a complete annotated assembly listing of the entire process:
+Завершим этот раздел полным аннотированным ассемблерным листингом всего процесса:
 ```Assembly
 ;; m := Mather(Adder{id: 6754})
 0x001d MOVL	$6754, ""..autotmp_1+36(SP)         ;; create an addressable $6754 value at 36(SP)
@@ -1032,50 +1064,50 @@ We'll close this section with a complete annotated assembly listing of the entir
 0x0060 CALL	AX                                  ;; you know the drill
 ```
 
-We now have a clear picture of the entire machinery required for interfaces and virtual method calls to work.  
-In the next section, we'll measure the actual cost of this machinery, in theory as well as in practice.
+Теперь у нас есть ясная картина всего механизма, необходимого для работы интерфейсов и виртуальных вызовов методов.  
+В следующем разделе мы измерим реальную стоимость этого механизма — как в теории, так и на практике.
 
-### Overhead
+### Накладные расходы
 
-As we've seen, the implementation of interfaces delegates most of the work on both the compiler and the linker. From a performance standpoint, this is obviously very good news: we effectively want to relieve the runtime from as much work as possible.  
-There do exist some specific cases where instantiating an interface may also require the runtime to get to work (e.g. the `runtime.convT2*` family of functions), though they are not so prevalent in practice.  
-We'll learn more about these edge cases in the [section dedicated to the special cases of interfaces](#special-cases--compiler-tricks). In the meantime, we'll concentrate purely on the overhead of virtual method calls and ignore the one-time costs related to instantiation.
+Как мы видели, реализация интерфейсов перекладывает большую часть работы на компилятор и компоновщик. С точки зрения производительности это, очевидно, очень хорошая новость: мы действительно хотим максимально разгрузить среду выполнения.  
+Существуют некоторые особые случаи, когда создание экземпляра интерфейса может потребовать работы и от среды выполнения (например, семейство функций `runtime.convT2*`), хотя на практике они встречаются не так часто.  
+Мы узнаем больше об этих пограничных случаях в [разделе, посвящённом особым случаям интерфейсов](#особые-случаи-и-трюки-компилятора). А пока сосредоточимся исключительно на накладных расходах виртуальных вызовов методов и проигнорируем разовые затраты, связанные с созданием экземпляра.
 
-Once an interface has been properly instantiated, calling methods on it is nothing more than going through one more layer of indirection compared to the usual statically dispatched call (i.e. dereferencing `itab.fun` at the desired index).  
-As such, one would imagine this process to be virtually free.. and one would be kind of right, but not quite: the theory is a bit tricky, and the reality even trickier still.
+Как только интерфейс корректно создан, вызов его методов — это не более чем прохождение через ещё один уровень косвенности по сравнению с обычным статически диспетчеризуемым вызовом (т.е. разыменование `itab.fun` по нужному индексу).  
+Поэтому можно было бы предположить, что этот процесс практически бесплатен.. и это было бы отчасти верно, но не совсем: теория немного хитрая, а реальность — ещё хитрее.
 
-#### The theory: quick refresher on modern CPUs
+#### Теория: краткое напоминание о современных процессорах
 
-The extra indirection inherent to virtual calls is, in and of itself, effectively free *for as long as it is somewhat predictable from the standpoint of the CPU*.  
-Modern CPUs are very aggressive beasts: they cache aggressively, they aggressively pre-fetch both instructions & data, they pre-execute code aggressively, they even reorder and parallelize it as they see fit.  
-All of this extra work is done whether we want it or not, hence we should always strive not to get in the way of the CPU's efforts to be extra smart, so all of these precious cycles don't go needlessly wasted.
+Дополнительная косвенность, присущая виртуальным вызовам, сама по себе практически бесплатна, *пока она в какой-то мере предсказуема с точки зрения процессора*.  
+Современные процессоры — очень агрессивные звери: они агрессивно кешируют, агрессивно предварительно загружают как инструкции, так и данные, агрессивно заранее выполняют код и даже переупорядочивают и распараллеливают его по своему усмотрению.  
+Вся эта дополнительная работа выполняется независимо от того, хотим мы этого или нет, поэтому нам всегда следует стараться не мешать усилиям процессора быть сверхумным, чтобы все эти драгоценные такты не тратились впустую.
 
-This is where virtual method calls can quickly become a problem.
+Именно здесь виртуальные вызовы методов могут быстро стать проблемой.
 
-In the case of a statically dispatched call, the CPU has foreknowledge of the upcoming branch in the program and pre-fetches the necessary instructions accordingly. This makes up for a smooth, transparent transition from one branch of the program to the other as far as performance is concerned.  
-With dynamic dispatch, on the other hand, the CPU cannot know in advance where the program is heading: it all depends on computations whose results are, by definition, not known until run time. To counter-balance this, the CPU applies various algorithms and heuristics in order to guess where the program is going to branch next (i.e. "branch prediction").
+В случае статически диспетчеризуемого вызова процессор заранее знает о предстоящем ветвлении в программе и соответственно предварительно загружает необходимые инструкции. С точки зрения производительности это обеспечивает плавный, прозрачный переход от одной ветви программы к другой.  
+При динамической диспетчеризации, напротив, процессор не может заранее знать, куда направится программа: всё зависит от вычислений, результаты которых по определению неизвестны до времени выполнения. Чтобы компенсировать это, процессор применяет различные алгоритмы и эвристики, чтобы угадать, куда программа перейдёт дальше (т.е. «предсказание ветвлений»).
 
-If the processor guesses correctly, we can expect a dynamic branch to be almost as efficient as a static one, since the instructions of the landing site have already been pre-fetched into the processor's caches anyway.
+Если процессор угадывает правильно, можно ожидать, что динамическое ветвление будет почти столь же эффективным, как статическое, поскольку инструкции точки назначения всё равно уже предварительно загружены в кеши процессора.
 
-If it gets things wrong, though, things can get a bit rough: first, of course, we'll have to pay for the extra indirection plus the corresponding (slow) load from main memory (i.e. the CPU is effectively stalled) to load the right instructions into the L1i cache. Even worse, we'll have to pay for the price of the CPU backtracking in its own mistakes and flushing its instruction pipeline following the branch misprediction.  
-Another important downside of dynamic dispatch is that it makes inlining impossible by definition: one simply cannot inline what they don't know is coming.
+Однако если он ошибается, всё может стать довольно неприятно: во-первых, конечно, нам придётся заплатить за дополнительную косвенность плюс соответствующую (медленную) загрузку из основной памяти (т.е. процессор фактически простаивает), чтобы загрузить правильные инструкции в кеш L1i. Хуже того, нам придётся заплатить за то, что процессор откатывает собственные ошибки и сбрасывает конвейер инструкций после неверного предсказания ветвления.  
+Ещё один важный недостаток динамической диспетчеризации в том, что она по определению делает встраивание (inlining) невозможным: нельзя встроить то, о чём не знаешь заранее.
 
-All in all, it should, at least in theory, be very possible to end up with massive differences in performance between a direct call to an inlined function F, and a call to that same function that couldn't be inlined and had to go through some extra layers of indirection, and maybe even got hit by a branch misprediction on its way.
+В общем и целом, по крайней мере в теории, вполне возможно получить огромную разницу в производительности между прямым вызовом встроенной функции F и вызовом той же функции, которую не удалось встроить и которой пришлось пройти через дополнительные уровни косвенности, а может, ещё и попасть по пути на неверное предсказание ветвления.
 
-That's mostly it for the theory.  
-When it comes to modern hardware, though, one should always be wary of the theory.
+Вот, в общем-то, и вся теория.  
+Однако когда речь идёт о современном железе, к теории всегда следует относиться с осторожностью.
 
-Let's measure this stuff.
+Давайте измерим всё это.
 
-#### The practice: benchmarks
+#### Практика: бенчмарки
 
-First things first, some information about the CPU we're running on:
+Первым делом немного информации о процессоре, на котором мы работаем:
 ```Bash
 $ lscpu | sed -nr '/Model name/ s/.*:\s*(.* @ .*)/\1/p'
 Intel(R) Core(TM) i7-7700HQ CPU @ 2.80GHz
 ```
 
-We'll define the interface used for our benchmarks as such ([iface_bench_test.go](./iface_bench_test.go)):
+Определим интерфейс, используемый в наших бенчмарках, так ([iface_bench_test.go](./iface_bench_test.go)):
 ```Go
 type identifier interface {
     idInline() int32
@@ -1092,9 +1124,9 @@ func (id *id32) idInline() int32 { return id.id }
 func (id *id32) idNoInline() int32 { return id.id }
 ```
 
-**Benchmark suite A: single instance, many calls, inlined & non-inlined**
+**Набор бенчмарков A: один экземпляр, много вызовов, со встраиванием и без**
 
-For our first two benchmarks, we'll try calling a non-inlined method inside a busy-loop, on both an `*Adder` value and a `iface<Mather, *Adder>` interface:
+В первых двух бенчмарках мы попробуем вызывать невстроенный метод в плотном цикле как на значении `*Adder`, так и на интерфейсе `iface<Mather, *Adder>`:
 ```Go
 var escapeMePlease *id32
 // escapeToHeap makes sure that `id` escapes to the heap.
@@ -1144,15 +1176,15 @@ func BenchmarkMethodCall_interface(b *testing.B) {
 }
 ```
 
-We expect both benchmarks to run A) extremely fast and B) at almost the same speeds.
+Мы ожидаем, что оба бенчмарка будут выполняться A) чрезвычайно быстро и B) почти с одинаковой скоростью.
 
-Given the tightness of the loop, we can expect both benchmarks to have their data (receiver & vtable) and instructions (`"".(*id32).idNoInline`) already be present in the L1d/L1i caches of the CPU for each iteration of the loop. I.e., performance should be purely CPU-bound.
+Учитывая плотность цикла, можно ожидать, что в обоих бенчмарках данные (получатель и vtable) и инструкции (`"".(*id32).idNoInline`) уже будут находиться в кешах L1d/L1i процессора на каждой итерации цикла. Т.е. производительность должна быть ограничена исключительно процессором.
 
-`BenchmarkMethodCall_interface` should run a bit slower (on the nanosecond scale) though, as it has to deal with the overhead of finding & copying the right pointer from the virtual table (which is already in the L1 cache, though).  
-Since the `CALL CX` instruction has a strong dependency on the output of these few extra instructions required to consult the vtable, the processor has no choice but to execute all of this extra logic as a sequential stream, leaving any chance of instruction-level parallelization on the table.  
-This is ultimately the main reason why we would expect the "interface" version to run a bit slower.
+Однако `BenchmarkMethodCall_interface` должен работать немного медленнее (в масштабе наносекунд), так как ему приходится нести накладные расходы на поиск и копирование нужного указателя из виртуальной таблицы (которая, впрочем, уже находится в кеше L1).  
+Поскольку инструкция `CALL CX` сильно зависит от результата этих нескольких дополнительных инструкций, необходимых для обращения к vtable, у процессора нет иного выбора, кроме как выполнить всю эту дополнительную логику последовательно, упуская любую возможность параллелизма на уровне инструкций.  
+В конечном счёте именно это — основная причина, по которой мы ожидаем, что «интерфейсная» версия будет работать немного медленнее.
 
-We end up with the following results for the "direct" version:
+Для «прямой» версии получаем следующие результаты:
 ```Bash
 $ go test -run=NONE -o iface_bench_test.bin iface_bench_test.go && \
   perf stat --cpu=1 \
@@ -1176,7 +1208,7 @@ BenchmarkMethodCall_direct/single/noinline         	2000000000	         1.80 ns/
 
       11.702332281 seconds time elapsed
 ```
-And here's for the "interface" version:
+А вот для «интерфейсной» версии:
 ```Bash
 $ go test -run=NONE -o iface_bench_test.bin iface_bench_test.go && \
   perf stat --cpu=1 \
@@ -1201,14 +1233,14 @@ BenchmarkMethodCall_interface/single/noinline         	2000000000	         1.96 
       12.709412950 seconds time elapsed
 ```
 
-The results match our expectations: the "interface" version is indeed a bit slower, with approximately 0.15 extra nanoseconds per iteration, or a ~8% slowdown.  
-8% might sound like a noticeable difference at first, but we have to keep in mind that A) these are nanosecond-scale measurements and B) the method being called does so little work that it magnifies even more the overhead of the call.
+Результаты соответствуют нашим ожиданиям: «интерфейсная» версия действительно немного медленнее, примерно на 0,15 наносекунды за итерацию, т.е. замедление ~8%.  
+8% поначалу может показаться заметной разницей, но нужно помнить, что A) это измерения в масштабе наносекунд и B) вызываемый метод выполняет так мало работы, что накладные расходы на вызов ещё сильнее бросаются в глаза.
 
-Looking at the number of instructions per benchmark, we see that the interface-based version has had to execute for ~14 billion more instructions compared to the "direct" version (`110,979,100,648` vs. `124,467,105,161`), even though both benchmarks were run for `6,000,000,000` (`2,000,000,000\*3`) iterations.  
-As we've mentioned before, the CPU cannot parallelize these extra instructions due to the `CALL` depending on them, which gets reflected quite clearly in the instruction-per-cycle ratio: both benchmarks end up with a similar IPC ratio (`2.54` vs. `2.63`) even though the "interface" version has much more work to do overall.  
-This lack of parallelism piles up to an extra ~3.5 billion CPU cycles for the "interface" version, which is where those extra 0.15ns that we've measured are actually spent.
+Глядя на количество инструкций в каждом бенчмарке, мы видим, что версии на основе интерфейса пришлось выполнить примерно на 14 миллиардов инструкций больше, чем «прямой» версии (`110,979,100,648` против `124,467,105,161`), хотя оба бенчмарка выполнили `6,000,000,000` (`2,000,000,000\*3`) итераций.  
+Как мы уже упоминали, процессор не может распараллелить эти дополнительные инструкции, поскольку от них зависит `CALL`, что весьма наглядно отражается в соотношении инструкций за такт: оба бенчмарка в итоге имеют схожий IPC (`2.54` против `2.63`), хотя у «интерфейсной» версии в целом гораздо больше работы.  
+Это отсутствие параллелизма выливается в дополнительные ~3,5 миллиарда тактов процессора для «интерфейсной» версии, на которые и уходят измеренные нами дополнительные 0,15 нс.
 
-Now what happens when we let the compiler inline the method call?
+А что произойдёт, если позволить компилятору встроить вызов метода?
 
 ```Go
 var myID int32
@@ -1243,12 +1275,12 @@ func BenchmarkMethodCall_interface(b *testing.B) {
 }
 ```
 
-Two things jump out at us:
-- `BenchmarkMethodCall_direct`: Thanks to inlining, the call has been reduced to a simple pair of memory moves.
-- `BenchmarkMethodCall_interface`: Due to dynamic dispatch, the compiler has been unable to inline the call, thus the generated assembly ends up being exactly the same as before.
+Сразу бросаются в глаза две вещи:
+- `BenchmarkMethodCall_direct`: благодаря встраиванию вызов свёлся к простой паре перемещений в памяти.
+- `BenchmarkMethodCall_interface`: из-за динамической диспетчеризации компилятор не смог встроить вызов, поэтому сгенерированный ассемблер в итоге в точности такой же, как и раньше.
 
-We won't even bother running `BenchmarkMethodCall_interface` since the code hasn't changed a bit.  
-Let's have a quick look at the "direct" version though:
+Мы даже не будем запускать `BenchmarkMethodCall_interface`, поскольку код ничуть не изменился.  
+А вот на «прямую» версию взглянем:
 ```Bash
 $ go test -run=NONE -o iface_bench_test.bin iface_bench_test.go && \
   perf stat --cpu=1 \
@@ -1273,24 +1305,24 @@ BenchmarkMethodCall_direct/single/inline         	2000000000	         0.34 ns/op
        2.464386341 seconds time elapsed
 ```
 
-As expected, this runs ridiculously fast now that the overhead of the call is gone.  
-With ~0.34ns per op for the "direct" inlined version, the "interface" version is now ~475% slower, quite a steep drop from the ~8% difference that we've measured earlier with inlining disabled.
+Как и ожидалось, теперь, когда накладные расходы на вызов исчезли, это работает до смешного быстро.  
+При ~0,34 нс на операцию для «прямой» встроенной версии «интерфейсная» версия теперь медленнее на ~475% — весьма резкий скачок по сравнению с разницей в ~8%, которую мы измерили ранее с отключённым встраиванием.
 
-Notice how, with the branching inherent to the method call now gone, the CPU is able to parallelize and speculatively execute the remaining instructions much more efficiently, reaching an IPC ratio of 4.61.
+Обратите внимание, как теперь, когда ветвление, присущее вызову метода, исчезло, процессор может гораздо эффективнее распараллеливать и спекулятивно выполнять оставшиеся инструкции, достигая IPC 4,61.
 
-**Benchmark suite B: many instances, many non-inlined calls, small/big/pseudo-random iterations**
+**Набор бенчмарков B: много экземпляров, много невстроенных вызовов, малый/большой/псевдослучайный шаг итерации**
 
-For this second benchmark suite, we'll look at a more real-world-like situation in which an iterator goes through a slice of objects that all expose a common method and calls it for each object.  
-To better mimic reality, we'll disable inlining, as most methods called this way in a real program would most likely by sufficiently complex not to be inlined by the compiler (YMMV; a good counter-example of this is the `sort.Interface` interface from the standard library).
+Во втором наборе бенчмарков мы рассмотрим более приближённую к реальности ситуацию, в которой итератор проходит по срезу объектов, у всех из которых есть общий метод, и вызывает его для каждого объекта.  
+Чтобы лучше имитировать реальность, мы отключим встраивание, поскольку большинство методов, вызываемых таким образом в реальной программе, скорее всего, будут достаточно сложными, чтобы компилятор их не встраивал (YMMV; хороший контрпример — интерфейс `sort.Interface` из стандартной библиотеки).
 
-We'll define 3 similar benchmarks that just differ in the way they access this slice of objects; the goal being to simulate decreasing levels of cache friendliness:
-1. In the first case, the iterator walks the array in order, calls the method, then gets incremented by the size of one object for each iteration.
-1. In the second case, the iterator still walks the slice in order, but this time gets incremented by a value that's larger than the size of a single cache-line.
-1. Finally, in the third case, the iterator will pseudo-randomly steps through the slice.
+Мы определим 3 похожих бенчмарка, которые отличаются лишь способом доступа к этому срезу объектов; цель — смоделировать убывающие уровни дружественности к кешу:
+1. В первом случае итератор проходит массив по порядку, вызывает метод, а затем на каждой итерации увеличивается на размер одного объекта.
+1. Во втором случае итератор всё ещё проходит срез по порядку, но на этот раз увеличивается на значение, превышающее размер одной кеш-линии.
+1. Наконец, в третьем случае итератор будет перемещаться по срезу псевдослучайно.
 
-In all three cases, we'll make sure that the array is big enough not to fit entirely in any of the processor's caches in order to simulate (not-so-accurately) a very busy server that's putting a lot of pressure of both its CPU caches and main memory.
+Во всех трёх случаях мы позаботимся о том, чтобы массив был достаточно большим и не помещался целиком ни в один из кешей процессора, чтобы смоделировать (не слишком точно) очень загруженный сервер, оказывающий сильное давление как на кеши процессора, так и на основную память.
 
-Here's a quick recap of the processor's attributes, we'll design the benchmarks accordingly:
+Вот краткая сводка характеристик процессора, исходя из которых мы и спроектируем бенчмарки:
 ```Bash
 $ lscpu | sed -nr '/Model name/ s/.*:\s*(.* @ .*)/\1/p'
 Intel(R) Core(TM) i7-7700HQ CPU @ 2.80GHz
@@ -1310,7 +1342,7 @@ $ find /sys/devices/system/cpu/cpu0/cache/index{1,2,3} -name "shared_cpu_list" -
 0-7 # L3 (shared + hyperthreading)
 ```
 
-Here's what the benchmark suite looks like for the "direct" version (the benchmarks marked as `baseline` compute the cost of retrieving the receiver in isolation, so that we can subtract that cost from the final measurements):
+Вот как выглядит набор бенчмарков для «прямой» версии (бенчмарки, помеченные как `baseline`, вычисляют стоимость получения получателя в отдельности, чтобы мы могли вычесть эту стоимость из итоговых измерений):
 ```Go
 const _maxSize = 2097152             // 2^21
 const _maxSizeModMask = _maxSize - 1 // avoids a mod (%) in the hot path
@@ -1380,7 +1412,7 @@ func BenchmarkMethodCall_direct(b *testing.B) {
     })
 }
 ```
-The benchmark suite for the "interface" version is identical, except that the array is initialized with interface values instead of pointers to the concrete type, as one would expect:
+Набор бенчмарков для «интерфейсной» версии идентичен, за исключением того, что массив, как и следовало ожидать, инициализируется интерфейсными значениями вместо указателей на конкретный тип:
 ```Go
 func BenchmarkMethodCall_interface(b *testing.B) {
     adders := make([]identifier, _maxSize)
@@ -1393,7 +1425,7 @@ func BenchmarkMethodCall_interface(b *testing.B) {
 }
 ```
 
-For the "direct" suite, we get the following results:
+Для «прямого» набора получаем следующие результаты:
 ```Bash
 $ go test -run=NONE -o iface_bench_test.bin iface_bench_test.go && \
   benchstat <(
@@ -1407,14 +1439,14 @@ MethodCall_direct/many/noinline/big_incr/call         17.1ns ± 1% # 17.1 - 5.86
 MethodCall_direct/many/noinline/random_incr/baseline  8.80ns ± 0%
 MethodCall_direct/many/noinline/random_incr/call      30.8ns ± 0% # 30.8 - 8.8 = 22ns
 ```
-There really are no surprises here:
-1. `small_incr`: By being *extremely* cache-friendly, we obtain results similar to the previous benchmark that looped over a single instance.
-2. `big_incr`: By forcing the CPU to fetch a new cache-line at every iteration, we do see a noticeable bump in latencies, which is completely unrelated to the cost of doing the call, though: ~6ns are attributable to the baseline while the rest is a combination of the cost of dereferencing the receiver in order to get to its `id` field and copying around the return value.
-3. `random_incr`: Same remarks as with `big_incr`, except that the bump in latencies is even more pronounced due to A) the pseudo-random accesses and B) the cost of retrieving the next index from the pre-computed array of indexes (which triggers cache misses in and of itself).
+Здесь действительно никаких сюрпризов:
+1. `small_incr`: будучи *чрезвычайно* дружественными к кешу, мы получаем результаты, схожие с предыдущим бенчмарком, который в цикле обращался к одному экземпляру.
+2. `big_incr`: заставляя процессор загружать новую кеш-линию на каждой итерации, мы действительно видим заметный рост задержек, который, однако, никак не связан со стоимостью вызова: ~6 нс приходится на baseline, а остальное — это сочетание стоимости разыменования получателя для доступа к его полю `id` и копирования возвращаемого значения.
+3. `random_incr`: те же замечания, что и для `big_incr`, за исключением того, что рост задержек ещё более выражен из-за A) псевдослучайных обращений и B) стоимости получения следующего индекса из предвычисленного массива индексов (что само по себе вызывает промахи кеша).
 
-As logic would dictate, thrashing the CPU d-caches doesn't seem to influence the latency of the actual direct method call (inlined or not) by any mean, although it does make everything that surrounds it slower.
+Как и подсказывает логика, вытеснение данных из d-кешей процессора, похоже, никак не влияет на задержку самого прямого вызова метода (встроенного или нет), хотя и замедляет всё, что его окружает.
 
-What about dynamic dispatch?
+А что насчёт динамической диспетчеризации?
 ```Bash
 $ go test -run=NONE -o iface_bench_test.bin iface_bench_test.go && \
   benchstat <(
@@ -1428,19 +1460,19 @@ MethodCall_interface/many/noinline/big_incr/call         19.6ns ± 1% # 19.6 - 6
 MethodCall_interface/many/noinline/random_incr/baseline  11.0ns ± 0%
 MethodCall_interface/many/noinline/random_incr/call      34.7ns ± 0% # 34.7 - 11.0 = 23.7ns
 ```
-The results are extremely similar, albeit a tiny bit slower overall simply due to the fact that we're copying two quad-words (i.e. both fields of an `identifier` interface) out of the slice at each iteration instead of one (a pointer to `id32`).
+Результаты чрезвычайно похожи, хотя в целом чуть-чуть медленнее просто из-за того, что на каждой итерации мы копируем из среза два четверных слова (т.е. оба поля интерфейса `identifier`) вместо одного (указателя на `id32`).
 
-The reason this runs almost as fast as its "direct" counterpart is that, since all the interfaces in the slice share a common `itab` (i.e. they're all `iface<Mather, Adder>` interfaces), their associated virtual table never leaves the L1d cache and so fetching the right method pointer at each iteration is virtually free.  
-Likewise, the instructions that make up the body of the `main.(*id32).idNoInline` method never leave the L1i cache.
+Причина, по которой это работает почти так же быстро, как «прямой» аналог, в том, что все интерфейсы в срезе разделяют общую `itab` (т.е. все они — интерфейсы `iface<Mather, Adder>`), поэтому связанная с ними виртуальная таблица никогда не покидает кеш L1d, и получение нужного указателя на метод на каждой итерации практически бесплатно.  
+Аналогично, инструкции, составляющие тело метода `main.(*id32).idNoInline`, никогда не покидают кеш L1i.
 
-One might think that, in practice, a slice of interfaces would encompass many different underlying types (and thus vtables), which would result in thrashing of both the L1i and L1d caches due to the varying vtables pushing each other out.  
-While that holds true in theory, these kinds of thoughts tend to be the result of years of experience using older OOP languages such as C++ that (used to, at least) encourage the use of deeply-nested hierarchies of inherited classes and virtual calls as their main tool of abstraction.  
-With big enough hierarchies, the number of associated vtables could sometimes get large enough to thrash the CPU caches when iterating over a datastructure holding various implementations of a virtual class (think e.g. of a GUI framework where everything is a `Widget` stored in a graph-like datastructure); especially so that, in C++ at least, virtual classes tend to specify quite complex behaviors, sometimes with dozen of methods, resulting in quite big vtables and even more pressure on the L1d cache.
+Можно подумать, что на практике срез интерфейсов будет включать множество различных базовых типов (а значит, и vtable), что приведёт к вытеснению данных как из кеша L1i, так и из L1d, поскольку разные vtable будут вытеснять друг друга.  
+Хотя в теории это верно, такие соображения, как правило, являются результатом многолетнего опыта использования более старых ООП-языков, таких как C++, которые (по крайней мере раньше) поощряли использование глубоко вложенных иерархий наследуемых классов и виртуальных вызовов в качестве основного инструмента абстракции.  
+При достаточно больших иерархиях количество связанных vtable иногда могло становиться достаточно большим, чтобы вытеснять данные из кешей процессора при итерации по структуре данных, содержащей различные реализации виртуального класса (представьте, например, GUI-фреймворк, где всё является `Widget`, хранящимся в графоподобной структуре данных); тем более что, по крайней мере в C++, виртуальные классы обычно задают довольно сложное поведение, иногда с десятками методов, что приводит к довольно большим vtable и ещё большему давлению на кеш L1d.
 
-Go, on the other hand, has very different idioms: OOP has been completely thrown out of the window, the type system flattened, and interfaces are most often used to describe minimal, constrained behaviors (a few methods at most an average, helped by the fact that interfaces are implicitly satisfied) instead of being used as an abstraction on top of a more complex, layered type hierarchy.  
-In practice, in Go, I've found it's very rare to have to iterate over a set of interfaces that carry many different underlying types. YMMV, of course.
+В Go, напротив, совсем другие идиомы: ООП полностью выброшено за борт, система типов сделана плоской, а интерфейсы чаще всего используются для описания минимального, ограниченного поведения (в среднем не более нескольких методов, чему способствует то, что интерфейсы реализуются неявно), а не в качестве абстракции поверх более сложной многоуровневой иерархии типов.  
+На практике в Go, как я обнаружил, очень редко приходится итерироваться по набору интерфейсов, содержащих много различных базовых типов. Конечно, YMMV.
 
-For the curious-minded, here's what the results of the "direct" version would have looked like with inlining enabled:
+Для любопытных — вот как выглядели бы результаты «прямой» версии с включённым встраиванием:
 ```Bash
 name                                                time/op
 MethodCall_direct/many/inline/small_incr            0.97ns ± 1% # 0.97ns
@@ -1449,52 +1481,52 @@ MethodCall_direct/many/inline/big_incr/call         11.9ns ± 1% # 11.9 - 5.96 =
 MethodCall_direct/many/inline/random_incr/baseline  9.20ns ± 1%
 MethodCall_direct/many/inline/random_incr/call      16.9ns ± 1% # 16.9 - 9.2 = 7.7ns
 ```
-Which would have made the "direct" version around 2 to 3 times faster than the "interface" version in cases where the compiler would have been able to inline the call.  
-Then again, as we've mentioned earlier, the limited capabilities of the current compiler with regards to inlining mean that, in practice, these kind of wins would rarely be seen. And of course, there often are times when you really don't have a choice but to resort to virtual calls anyway.
+Это сделало бы «прямую» версию примерно в 2–3 раза быстрее «интерфейсной» в тех случаях, когда компилятор смог бы встроить вызов.  
+Опять же, как мы упоминали ранее, ограниченные возможности текущего компилятора в отношении встраивания означают, что на практике такой выигрыш будет встречаться редко. И, конечно, часто бывают ситуации, когда у вас просто нет иного выбора, кроме как прибегнуть к виртуальным вызовам.
 
-**Conclusion**
+**Итог**
 
-Effectively measuring the latency of a virtual call turned out to be quite a complex endeavor, as most of it is the direct consequence of many intertwined side-effects that result from the very complex implementation details of modern hardware.
+Эффективное измерение задержки виртуального вызова оказалось довольно сложной задачей, поскольку большая её часть — прямое следствие множества переплетённых побочных эффектов, вытекающих из очень сложных деталей реализации современного железа.
 
-*In Go*, thanks to the idioms encouraged by the design of the language, and taking into account the (current) limitations of the compiler with regards to inlining, one could effectively consider dynamic dispatch as virtually free.  
-Still, when in doubt, one should always measure their hot paths and look at the relevant performance counters to assert with certainty whether dynamic dispatch ends up being an issue or not.
+*В Go*, благодаря идиомам, поощряемым дизайном языка, и с учётом (текущих) ограничений компилятора в отношении встраивания, динамическую диспетчеризацию фактически можно считать практически бесплатной.  
+Тем не менее, в случае сомнений всегда следует измерять свои горячие пути и смотреть на соответствующие счётчики производительности, чтобы с уверенностью утверждать, становится ли динамическая диспетчеризация проблемой или нет.
 
-*(NOTE: We will look at the inlining capabilities of the compiler in a later chapter of this book.*)
+*(ПРИМЕЧАНИЕ: мы рассмотрим возможности компилятора по встраиванию в одной из следующих глав этой книги.*)
 
-## Special cases & compiler tricks
+## Особые случаи и трюки компилятора
 
-This section will review some of the most common special cases that we encounter every day when dealing with interfaces.
+В этом разделе мы рассмотрим некоторые из наиболее распространённых особых случаев, с которыми мы ежедневно сталкиваемся при работе с интерфейсами.
 
-By now you should have a pretty clear idea of how interfaces work, so we'll try and aim for conciseness here.
+К этому моменту у вас уже должно быть довольно ясное представление о том, как работают интерфейсы, поэтому здесь мы постараемся быть краткими.
 
-### The empty interface
+### Пустой интерфейс
 
-The datastructure for the empty interface is what you'd intuitively think it would be: an `iface` without an `itab`.  
-There are two reasons for that:
-1. Since the empty interface has no methods, everything related to dynamic dispatch can safely be dropped from the datastructure.
-1. With the virtual table gone, the type of the empty interface itself, not to be confused with the type of the data it holds, is always the same (i.e. we talk about *the* empty interface rather than *an* empty interface).
+Структура данных пустого интерфейса — именно такая, какой вы её интуитивно представляете: `iface` без `itab`.  
+Для этого есть две причины:
+1. Поскольку у пустого интерфейса нет методов, всё, что связано с динамической диспетчеризацией, можно безопасно убрать из структуры данных.
+1. Без виртуальной таблицы тип самого пустого интерфейса (не путать с типом данных, которые он хранит) всегда один и тот же (т.е. мы говорим о *пустом интерфейсе* как о едином, а не о *каком-то* пустом интерфейсе).
 
-*NOTE: Similar to the notation we used for `iface`, we'll denote the empty interface holding a type T as `eface<T>`*
+*ПРИМЕЧАНИЕ: аналогично нотации, которую мы использовали для `iface`, будем обозначать пустой интерфейс, содержащий тип T, как `eface<T>`*
 
-`eface` is the root type that represents the empty interface within the runtime ([src/runtime/runtime2.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/runtime2.go#L148-L151)).  
-Its definition goes like this:
+`eface` — это корневой тип, который представляет пустой интерфейс внутри среды выполнения ([src/runtime/runtime2.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/runtime2.go#L148-L151)).  
+Его определение выглядит так:
 ```Go
 type eface struct { // 16 bytes on a 64bit arch
     _type *_type
     data  unsafe.Pointer
 }
 ```
-Where `_type` holds the type information of the value pointed to by `data`.  
-As expected, the `itab` has been dropped entirely.
+Где `_type` содержит информацию о типе значения, на которое указывает `data`.  
+Как и ожидалось, `itab` полностью отсутствует.
 
-While the empty interface could just reuse the `iface` datastructure (it is a superset of `eface` after all), the runtime chooses to distinguish the two for two main reasons: space efficiency and code clarity.
+Хотя пустой интерфейс мог бы просто переиспользовать структуру данных `iface` (в конце концов, она является надмножеством `eface`), среда выполнения предпочитает различать их по двум основным причинам: экономия памяти и ясность кода.
 
-### Interface holding a scalar type
+### Интерфейс, содержащий скалярный тип
 
-Earlier in this chapter ([#Anatomy of an Interface](#overview-of-the-datastructures)), we've mentioned that even storing a simple scalar type such as an integer into an interface will result in a heap allocation.  
-It's time we see why, and how.
+Ранее в этой главе ([#Анатомия интерфейса](#обзор-структур-данных)) мы упоминали, что даже сохранение простого скалярного типа, такого как целое число, в интерфейсе приводит к выделению памяти в куче.  
+Пришло время разобраться, почему и как.
 
-Consider these two benchmarks ([eface_scalar_test.go](./eface_scalar_test.go)):
+Рассмотрим эти два бенчмарка ([eface_scalar_test.go](./eface_scalar_test.go)):
 ```Go
 func BenchmarkEfaceScalar(b *testing.B) {
     var Uint uint32
@@ -1516,18 +1548,18 @@ $ go test -benchmem -bench=. ./eface_scalar_test.go
 BenchmarkEfaceScalar/uint32-8         	2000000000	   0.54 ns/op	  0 B/op     0 allocs/op
 BenchmarkEfaceScalar/eface32-8        	 100000000	   12.3 ns/op	  4 B/op     1 allocs/op
 ```
-1. That's a 2-orders-of-magnitude difference in performance for a simple assignment operation, and
-1. we can see that the second benchmark has to allocate 4 extra bytes at each iteration.
+1. Это разница в производительности на 2 порядка для простой операции присваивания, и
+1. мы видим, что второму бенчмарку приходится выделять 4 дополнительных байта на каждой итерации.
 
-Clearly, some hidden heavy machinery is being set off in the second case: we need to have a look at the generated assembly.
+Очевидно, во втором случае приводится в действие какой-то скрытый тяжёлый механизм: нам нужно взглянуть на сгенерированный ассемблер.
 
-For the first benchmark, the compiler generates exactly what you'd expect it to with regard to the assignment operation:
+Для первого бенчмарка компилятор генерирует ровно то, что и следовало ожидать для операции присваивания:
 ```Assembly
 ;; Uint = uint32(i)
 0x000d MOVL	DX, (AX)
 ```
 
-In the second benchmark, though, things get far more complex:
+Во втором бенчмарке, однако, всё становится гораздо сложнее:
 ```Assembly
 ;; Eface = uint32(i)
 0x0050 MOVL	CX, ""..autotmp_3+36(SP)
@@ -1549,10 +1581,10 @@ In the second benchmark, though, things get far more complex:
 0x0094 CALL	runtime.gcWriteBarrier(SB)
 0x0099 JMP	46
 ```
-This is *just* the assignment, not the complete benchmark!  
-We'll have to study this code piece by piece.
+И это *только* присваивание, а не весь бенчмарк!  
+Нам придётся изучить этот код по частям.
 
-**Step 1: Create the interface**
+**Шаг 1: Создание интерфейса**
 
 ```Assembly
 0x0050 MOVL	CX, ""..autotmp_3+36(SP)
@@ -1565,12 +1597,12 @@ We'll have to study this code piece by piece.
 0x0073 MOVQ	16(SP), CX
 ```
 
-This first piece of the listing instantiates the empty interface `eface<uint32>` that we will later assign to `Eface`.
+Эта первая часть листинга создаёт экземпляр пустого интерфейса `eface<uint32>`, который мы позже присвоим `Eface`.
 
-We've already studied similar code in the section about creating interfaces ([#Creating an interface](#creating-an-interface)), except that this code was calling `runtime.convT2I32` instead of `runtime.convT2E32` here; nonetheless, this should look very familiar.
+Мы уже изучали похожий код в разделе о создании интерфейсов ([#Создание интерфейса](#создание-интерфейса)), за исключением того, что там код вызывал `runtime.convT2I32`, а здесь — `runtime.convT2E32`; тем не менее это должно выглядеть очень знакомо.
 
-It turns out that `runtime.convT2I32` and `runtime.convT2E32` are part of a larger family of functions whose job is to instanciate either a specific interface or the empty interface from a scalar value (or a string or slice, as special cases).  
-This family is composed of 10 symbols, one for each combination of `(eface/iface, 16/32/64/string/slice)`:
+Оказывается, `runtime.convT2I32` и `runtime.convT2E32` входят в более широкое семейство функций, задача которых — создать экземпляр либо конкретного интерфейса, либо пустого интерфейса из скалярного значения (или, в качестве особых случаев, из строки или среза).  
+Это семейство состоит из 10 символов, по одному на каждую комбинацию `(eface/iface, 16/32/64/string/slice)`:
 ```Go
 // empty interface from scalar value
 func convT2E16(t *_type, elem unsafe.Pointer) (e eface) {}
@@ -1586,10 +1618,10 @@ func convT2I64(tab *itab, elem unsafe.Pointer) (i iface) {}
 func convT2Istring(tab *itab, elem unsafe.Pointer) (i iface) {}
 func convT2Islice(tab *itab, elem unsafe.Pointer) (i iface) {}
 ```
-(*You'll notice that there is no `convT2E8` nor `convT2I8` function; this is due to a compiler optimization that we'll take a look at at the end of this section.*)
+(*Вы заметите, что функций `convT2E8` и `convT2I8` нет; это связано с оптимизацией компилятора, которую мы рассмотрим в конце этого раздела.*)
 
-All of these functions do almost the exact same thing, they only differ in the type of their return value (`iface` vs. `eface`) and the size of the memory that they allocate on the heap.  
-Let's take a look at e.g. `runtime.convT2E32` more closely ([src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L308-L325)):
+Все эти функции делают практически одно и то же, отличаясь лишь типом возвращаемого значения (`iface` или `eface`) и размером памяти, которую они выделяют в куче.  
+Рассмотрим поближе, например, `runtime.convT2E32` ([src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L308-L325)):
 ```Go
 func convT2E32(t *_type, elem unsafe.Pointer) (e eface) {
     /* ...omitted debug stuff... */
@@ -1606,30 +1638,30 @@ func convT2E32(t *_type, elem unsafe.Pointer) (e eface) {
 }
 ```
 
-The function initializes the `_type` field of the `eface` structure "passed" in by the caller (remember: return values are allocated by the caller on its own stack-frame) with the `_type` given as first parameter.  
-For the `data` field of the `eface`, it all depends on the value of the second parameter `elem`:
-- If `elem` is zero, `e.data` is initialized to point to `runtime.zeroVal`, which is a special global variable defined by the runtime that represents the zero value. We'll discuss a bit more about this special variable in the next section.
-- If `elem` is non-zero, the function allocates 4 bytes on the heap (`x = mallocgc(4, t, false)`), initializes the contents of those 4 bytes with the value pointed to by `elem` (`*(*uint32)(x) = *(*uint32)(elem)`), then stick the resulting pointer into `e.data`.
+Функция инициализирует поле `_type` структуры `eface`, «переданной» вызывающей стороной (помните: возвращаемые значения выделяются вызывающей стороной в её собственном фрейме стека), значением `_type`, переданным в качестве первого параметра.  
+Что касается поля `data` структуры `eface`, всё зависит от значения второго параметра `elem`:
+- Если `elem` равен нулю, `e.data` инициализируется указателем на `runtime.zeroVal` — специальную глобальную переменную, определённую средой выполнения, которая представляет нулевое значение. Мы немного подробнее обсудим эту специальную переменную в следующем разделе.
+- Если `elem` не равен нулю, функция выделяет 4 байта в куче (`x = mallocgc(4, t, false)`), инициализирует содержимое этих 4 байт значением, на которое указывает `elem` (`*(*uint32)(x) = *(*uint32)(elem)`), а затем помещает полученный указатель в `e.data`.
 
-In this case, `e._type` holds the address of `type.uint32` (`LEAQ type.uint32(SB), AX`), which is implemented by the standard library and whose address will only be known when linking against said stdlib:
+В данном случае `e._type` содержит адрес `type.uint32` (`LEAQ type.uint32(SB), AX`), который реализован стандартной библиотекой и адрес которого станет известен только при компоновке с этой стандартной библиотекой:
 ```Bash
 $ go tool nm eface_scalar_test.o | grep 'type\.uint32'
          U type.uint32
 ```
-(`U` denotes that the symbol is not defined in this object file, and will (hopefully) be provided by another object at link-time (i.e. the standard library in this case).)
+(`U` означает, что символ не определён в этом объектном файле и будет (надеюсь) предоставлен другим объектом во время компоновки (в данном случае — стандартной библиотекой).)
 
-**Step 2: Assign the result (part 1)**
+**Шаг 2: Присваивание результата (часть 1)**
 
 ```Assembly
 0x0078 MOVQ	"".&Eface+48(SP), DX
 0x007d MOVQ	CX, (DX)		;; Eface._type = ret._type
 ```
 
-The result of `runtime.convT2E32` gets assigned to our `Eface` variable.. or does it?
+Результат `runtime.convT2E32` присваивается нашей переменной `Eface`.. или нет?
 
-Actually, for now, only the `_type` field of the returned value is being assigned to `Eface._type`, the `data` field cannot be copied over just yet.
+На самом деле пока что только поле `_type` возвращённого значения присваивается `Eface._type`, поле `data` скопировать пока нельзя.
 
-**Step 3: Assign the result (part 2) or ask the garbage collector to**
+**Шаг 3: Присваивание результата (часть 2) или просьба к сборщику мусора сделать это**
 
 ```Assembly
 0x0080 MOVL	runtime.writeBarrier(SB), CX
@@ -1642,30 +1674,30 @@ Actually, for now, only the `_type` field of the returned value is being assigne
 0x0099 JMP	46
 ```
 
-The apparent complexity of this last piece is a side-effect of assigning the `data` pointer of the returned `eface` to `Eface.data`: since we're manipulating the memory graph of our program (i.e. which part of memory holds references to which part of memory), we may have to notify the garbage collector of this change, just in case a garbage collection were to be currently running in the background.
+Кажущаяся сложность этой последней части — побочный эффект присваивания указателя `data` возвращённого `eface` в `Eface.data`: поскольку мы изменяем граф памяти нашей программы (т.е. какая часть памяти содержит ссылки на какую), нам, возможно, придётся уведомить сборщик мусора об этом изменении — на случай, если в данный момент в фоне выполняется сборка мусора.
 
-This is known as a write barrier, and is a direct consequence of Go's *concurrent* garbage collector.  
-Don't worry if this sounds a bit vague for now; the next chapter of this book will offer a thorough review of garbage collection in Go.  
-For now, it's enough to remember that when we see some assembly code calling into `runtime.gcWriteBarrier`, it has to do with pointer manipulation and notifying the garbage collector.
+Это называется барьером записи (write barrier) и является прямым следствием *конкурентного* сборщика мусора Go.  
+Не волнуйтесь, если пока это звучит немного туманно; следующая глава этой книги предложит подробный обзор сборки мусора в Go.  
+Пока достаточно запомнить, что когда мы видим ассемблерный код, вызывающий `runtime.gcWriteBarrier`, это связано с манипуляциями указателями и уведомлением сборщика мусора.
 
-All in all, this final piece of code can do one of two things:
-- If the write-barrier is currently inactive, it assigns `ret.data` to `Eface.data` (`MOVQ AX, 8(DX)`).
-- If the write-barrier is active, it politely asks the garbage-collector to do the assignment on our behalf  
+В общем, этот последний фрагмент кода может сделать одно из двух:
+- Если барьер записи в данный момент неактивен, он присваивает `ret.data` в `Eface.data` (`MOVQ AX, 8(DX)`).
+- Если барьер записи активен, он вежливо просит сборщик мусора выполнить присваивание за нас  
 (`LEAQ 8(DX), DI` + `CALL runtime.gcWriteBarrier(SB)`).
 
-(*Once again, try not to worry too much about this for now.*)
+(*И снова: постарайтесь пока не слишком об этом беспокоиться.*)
 
-Voila, we've got a complete interface holding a simple scalar type (`uint32`).
+Вуаля, у нас есть законченный интерфейс, содержащий простой скалярный тип (`uint32`).
 
-**Conclusion**
+**Итог**
 
-While sticking a scalar value into an interface is not something that happens that often in practice, it can be a costly operation for various reasons, and as such it's important to be aware of the machinery behind it.
+Хотя помещение скалярного значения в интерфейс на практике происходит не так часто, это может быть дорогостоящей операцией по разным причинам, поэтому важно знать о стоящем за ней механизме.
 
-Speaking of cost, we've mentioned that the compiler implements various tricks to avoid allocating in some specific situations; we'll close this section with a quick look at 3 of those tricks.
+Кстати о стоимости: мы упоминали, что компилятор реализует различные трюки, позволяющие избежать выделения памяти в некоторых конкретных ситуациях; завершим этот раздел кратким обзором 3 таких трюков.
 
-**Interface trick 1: Byte-sized values**
+**Трюк с интерфейсами 1: значения размером в байт**
 
-Consider this benchmark that instanciates an `eface<uint8>` ([eface_scalar_test.go](./eface_scalar_test.go)):
+Рассмотрим этот бенчмарк, который создаёт экземпляр `eface<uint8>` ([eface_scalar_test.go](./eface_scalar_test.go)):
 ```Go
 func BenchmarkEfaceScalar(b *testing.B) {
     b.Run("eface8", func(b *testing.B) {
@@ -1696,9 +1728,9 @@ $ go test -benchmem -bench=BenchmarkEfaceScalar/eface8 ./eface_scalar_test.go
 BenchmarkEfaceScalar/eface8-8         	2000000000	   0.88 ns/op	  0 B/op     0 allocs/op
 ```
 
-We notice that in the case of a byte-sized value, the compiler avoids the call to `runtime.convT2E`/`runtime.convT2I` and the associated heap allocation, and instead re-uses the address of a global variable exposed by the runtime that already holds the 1-byte value we're looking for: `LEAQ    runtime.staticbytes(SB), R8`.
+Мы замечаем, что в случае значения размером в байт компилятор избегает вызова `runtime.convT2E`/`runtime.convT2I` и связанного с ним выделения в куче, а вместо этого переиспользует адрес глобальной переменной, предоставляемой средой выполнения, которая уже содержит нужное нам 1-байтовое значение: `LEAQ    runtime.staticbytes(SB), R8`.
 
-`runtime.staticbytes` can be found in [src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L619-L653) and looks like this:
+`runtime.staticbytes` можно найти в [src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L619-L653), и выглядит она так:
 ```Go
 // staticbytes is used to avoid convT2E for byte-sized values.
 var staticbytes = [...]byte{
@@ -1720,15 +1752,15 @@ var staticbytes = [...]byte{
     0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
 }
 ```
-Using the right offset into this array, the compiler can effectively avoid an extra heap allocation and still reference any value representable as a single byte.
+Используя правильное смещение в этом массиве, компилятор может эффективно избежать дополнительного выделения в куче и при этом ссылаться на любое значение, представимое одним байтом.
 
-Something feels wrong here, though.. can you tell?  
-The generated code still embeds all the machinery related to the write-barrier, even though the pointer we're manipulating holds the address of a global variable whose lifetime is the same as the entire program's anyway.  
-I.e. `runtime.staticbytes` can never be garbage collected, no matter which part of memory holds a reference to it or not, so we shouldn't have to pay for the overhead of a write-barrier in this case.
+Но что-то здесь не так.. заметили?  
+Сгенерированный код всё ещё содержит весь механизм, связанный с барьером записи, хотя указатель, которым мы манипулируем, содержит адрес глобальной переменной, время жизни которой и так совпадает со временем жизни всей программы.  
+Т.е. `runtime.staticbytes` никогда не может быть собрана сборщиком мусора, независимо от того, какая часть памяти содержит на неё ссылку, поэтому в данном случае нам не должно приходиться платить за накладные расходы барьера записи.
 
-**Interface trick 2: Static inference**
+**Трюк с интерфейсами 2: статический вывод**
 
-Consider this benchmark that instanciates an `eface<uint64>` from a value known at compile time ([eface_scalar_test.go](./eface_scalar_test.go)):
+Рассмотрим этот бенчмарк, который создаёт экземпляр `eface<uint64>` из значения, известного во время компиляции ([eface_scalar_test.go](./eface_scalar_test.go)):
 ```Go
 func BenchmarkEfaceScalar(b *testing.B) {
     b.Run("eface-static", func(b *testing.B) {
@@ -1758,9 +1790,9 @@ $ go test -benchmem -bench=BenchmarkEfaceScalar/eface-static ./eface_scalar_test
 BenchmarkEfaceScalar/eface-static-8    	2000000000	   0.81 ns/op	  0 B/op     0 allocs/op
 ```
 
-We can see from the generated assembly that the compiler completely optimizes out the call to `runtime.convT2E64`, and instead directly constructs the empty interface by loading the address of an autogenerated global variable that already holds the value we're looking for: `LEAQ "".statictmp_0(SB), SI` (note the `(SB)` part, indicating a global variable).
+Из сгенерированного ассемблера видно, что компилятор полностью убирает вызов `runtime.convT2E64` и вместо этого напрямую конструирует пустой интерфейс, загружая адрес автоматически сгенерированной глобальной переменной, которая уже содержит нужное нам значение: `LEAQ "".statictmp_0(SB), SI` (обратите внимание на часть `(SB)`, указывающую на глобальную переменную).
 
-We can better visualize what's going on using the script that we've hacked up earlier: `dump_sym.sh`.
+Мы можем лучше увидеть, что происходит, с помощью скрипта, который мы набросали ранее: `dump_sym.sh`.
 ```Bash
 $ GOOS=linux GOARCH=amd64 go tool compile eface_scalar_test.go
 $ GOOS=linux GOARCH=amd64 go tool link -o eface_scalar_test.bin eface_scalar_test.o
@@ -1773,11 +1805,11 @@ main.statictmp_0 SIZE: 8
 0000000 002a 0000 0000 0000                    
 0000008
 ```
-As expected, `main.statictmp_0` is a 8-byte variable whose value is `0x000000000000002a`, i.e. `$42`.
+Как и ожидалось, `main.statictmp_0` — это 8-байтовая переменная со значением `0x000000000000002a`, т.е. `$42`.
 
-**Interface trick 3: Zero-values**
+**Трюк с интерфейсами 3: нулевые значения**
 
-For this final trick, consider the following benchmark that instanciates an `eface<uint32>` from a zero-value ([eface_scalar_test.go](./eface_scalar_test.go)):
+Для этого последнего трюка рассмотрим следующий бенчмарк, который создаёт экземпляр `eface<uint32>` из нулевого значения ([eface_scalar_test.go](./eface_scalar_test.go)):
 ```Go
 func BenchmarkEfaceScalar(b *testing.B) {
     b.Run("eface-zeroval", func(b *testing.B) {
@@ -1811,19 +1843,19 @@ $ go test -benchmem -bench=BenchmarkEfaceScalar/eface-zero ./eface_scalar_test.g
 BenchmarkEfaceScalar/eface-zeroval-8  	 500000000	   3.14 ns/op	  0 B/op     0 allocs/op
 ```
 
-First, notice how we make use of `uint32(i - i)` instead of `uint32(0)` to prevent the compiler from falling back to optimization #2 (static inference).  
-(*Sure, we could just have declared a global zero variable and the compiler would had been forced to take the conservative route too.. but then again, we're trying to have some fun here. Don't be that guy.*)  
-The generated code now looks exactly like the normal, allocating case.. and still, it doesn't allocate. What's going on?
+Во-первых, обратите внимание, что мы используем `uint32(i - i)` вместо `uint32(0)`, чтобы компилятор не прибег к оптимизации #2 (статическому выводу).  
+(*Конечно, мы могли бы просто объявить глобальную нулевую переменную, и компилятор тоже был бы вынужден пойти консервативным путём.. но, опять же, мы здесь пытаемся немного развлечься. Не будьте занудой.*)  
+Сгенерированный код теперь выглядит в точности как обычный случай с выделением памяти.. и всё же выделения не происходит. Что происходит?
 
-As we've mentioned earlier back when we were dissecting `runtime.convT2E32`, the allocation here can be optimized out using a trick similar to #1 (byte-sized values): when some code needs to reference a variable that holds a zero-value, the compiler simply gives it the address of a global variable exposed by the runtime whose value is always zero.  
-Similarly to `runtime.staticbytes`, we can find this variable in the runtime code ([src/runtime/hashmap.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/hashmap.go#L1248-L1249)):
+Как мы упоминали ранее, когда разбирали `runtime.convT2E32`, выделение здесь можно убрать с помощью трюка, похожего на #1 (значения размером в байт): когда какому-то коду нужно сослаться на переменную, содержащую нулевое значение, компилятор просто даёт ему адрес глобальной переменной, предоставляемой средой выполнения, значение которой всегда равно нулю.  
+Подобно `runtime.staticbytes`, эту переменную можно найти в коде среды выполнения ([src/runtime/hashmap.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/hashmap.go#L1248-L1249)):
 ```Go
 const maxZero = 1024 // must match value in ../cmd/compile/internal/gc/walk.go
 var zeroVal [maxZero]byte
 ```
 
-This ends our little tour of optimizations.  
-We'll close this section with a summary of all the benchmarks that we've just looked at:
+На этом наш небольшой обзор оптимизаций заканчивается.  
+Завершим этот раздел сводкой всех бенчмарков, которые мы только что рассмотрели:
 ```Bash
 $ go test -benchmem -bench=. ./eface_scalar_test.go
 BenchmarkEfaceScalar/uint32-8         	2000000000	   0.54 ns/op	  0 B/op     0 allocs/op
@@ -1833,12 +1865,12 @@ BenchmarkEfaceScalar/eface-zeroval-8  	 500000000	   3.14 ns/op	  0 B/op     0 a
 BenchmarkEfaceScalar/eface-static-8    	2000000000	   0.81 ns/op	  0 B/op     0 allocs/op
 ```
 
-### A word about zero-values
+### Пара слов о нулевых значениях
 
-As we've just seen, the `runtime.convT2*` family of functions avoids a heap allocation when the data to be held by the resulting interface happens to reference a zero-value.  
-This optimization is not specific to interfaces and is actually part of a broader effort by the Go runtime to make sure that, when in need of a pointer to a zero-value, unnecessary allocations are avoided by taking the address of a special, always-zero variable exposed by the runtime.
+Как мы только что увидели, семейство функций `runtime.convT2*` избегает выделения в куче, когда данные, которые будет хранить результирующий интерфейс, ссылаются на нулевое значение.  
+Эта оптимизация не является специфичной для интерфейсов и на самом деле является частью более широких усилий среды выполнения Go: когда нужен указатель на нулевое значение, лишних выделений избегают, беря адрес специальной, всегда нулевой переменной, предоставляемой средой выполнения.
 
-We can confirm this with a simple program ([zeroval.go](./zeroval.go)):
+Мы можем подтвердить это простой программой ([zeroval.go](./zeroval.go)):
 ```Go
 //go:linkname zeroVal runtime.zeroVal
 var zeroVal uintptr
@@ -1858,21 +1890,26 @@ $ go run zeroval.go
 zeroVal = 0x5458e0
       i = 0x5458e0
 ```
-As expected.
+Как и ожидалось.
 
-Note the `//go:linkname` directive which allows us to reference an external symbol:
+Обратите внимание на директиву `//go:linkname`, которая позволяет нам сослаться на внешний символ:
 > The //go:linkname directive instructs the compiler to use “importpath.name” as the object file symbol name for the variable or function declared as “localname” in the source code. Because this directive can subvert the type system and package modularity, it is only enabled in files that have imported "unsafe".
 
-### A tangent about zero-size variables
+Директива //go:linkname указывает компилятору использовать “importpath.name” в качестве имени символа в объектном файле для переменной или функции, объявленной в исходном коде как “localname”. Поскольку эта директива может подорвать систему типов и модульность пакетов, она разрешена только в файлах, импортировавших "unsafe".
 
-In a similar vein as zero-values, a very common trick in Go programs is to rely on the fact that instanciating an object of size 0 (such as `struct{}{}`) doesn't result in an allocation.  
-The official Go specification (linked at the end of this chapter) ends on a note that explains this:
+### Отступление о переменных нулевого размера
+
+Подобно нулевым значениям, очень распространённый трюк в программах на Go — полагаться на то, что создание объекта размером 0 (например, `struct{}{}`) не приводит к выделению памяти.  
+Официальная спецификация Go (ссылка в конце этой главы) заканчивается примечанием, которое объясняет это:
 > A struct or array type has size zero if it contains no fields (or elements, respectively) that have a size greater than zero.
 > Two distinct zero-size variables may have the same address in memory.
 
-The "may" in "may have the same address in memory" implies that the compiler doesn't guarantee this fact to be true, although it has always been and continues to be the case in the current implementation of the official Go compiler (`gc`).
+Тип структуры или массива имеет нулевой размер, если он не содержит полей (или, соответственно, элементов) с размером больше нуля.
+Две различные переменные нулевого размера могут иметь один и тот же адрес в памяти.
 
-As usual, we can confirm this with a simple program ([zerobase.go](./zerobase.go)):
+Слово «могут» в «могут иметь один и тот же адрес в памяти» подразумевает, что компилятор не гарантирует этого, хотя так было всегда и так остаётся в текущей реализации официального компилятора Go (`gc`).
+
+Как обычно, мы можем подтвердить это простой программой ([zerobase.go](./zerobase.go)):
 ```Go
 func main() {
     var s struct{}
@@ -1888,18 +1925,18 @@ s = 0x546fa8
 a = 0x546fa8
 ```
 
-If we'd like to know what hides behind this address, we can simply have a peek inside the binary:
+Если мы хотим узнать, что скрывается за этим адресом, можно просто заглянуть внутрь бинарного файла:
 ```Bash
 $ go build -o zerobase.bin zerobase.go && objdump -t zerobase.bin | grep 546fa8
 0000000000546fa8 g     O .noptrbss	0000000000000008 runtime.zerobase
 ```
-Then it's just a matter of finding this `runtime.zerobase` variable within the runtime source code ([src/runtime/malloc.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/malloc.go#L516-L517)):
+Остаётся лишь найти эту переменную `runtime.zerobase` в исходном коде среды выполнения ([src/runtime/malloc.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/malloc.go#L516-L517)):
 ```Go
 // base address for all 0-byte allocations
 var zerobase uintptr
 ```
 
-And if we'd rather be really, really sure indeed:
+А если мы хотим быть совсем-совсем уверены:
 ```Go
 //go:linkname zerobase runtime.zerobase
 var zerobase uintptr
@@ -1920,11 +1957,11 @@ zerobase = 0x546fa8
        a = 0x546fa8
 ```
 
-## Interface composition
+## Композиция интерфейсов
 
-There really is nothing special about interface composition, it merely is syntastic sugar exposed by the compiler.
+В композиции интерфейсов действительно нет ничего особенного, это всего лишь синтаксический сахар, предоставляемый компилятором.
 
-Consider the following program ([compound_interface.go](./compound_interface.go)):
+Рассмотрим следующую программу ([compound_interface.go](./compound_interface.go)):
 ```Go
 type Adder interface{ Add(a, b int32) int32 }
 type Subber interface{ Sub(a, b int32) int32 }
@@ -1944,7 +1981,7 @@ func main() {
 }
 ```
 
-As usual, the compiler generates the corresponding `itab` for `iface<Mather, *Calculator>`:
+Как обычно, компилятор генерирует соответствующую `itab` для `iface<Mather, *Calculator>`:
 ```Bash
 $ GOOS=linux GOARCH=amd64 go tool compile -S compound_interface.go | \
   grep -A 7 '^go.itab.\*"".Calculator,"".Mather'
@@ -1957,24 +1994,24 @@ go.itab.*"".Calculator,"".Mather SRODATA dupok size=40
     rel 24+8 t=1 "".(*Calculator).Add+0
     rel 32+8 t=1 "".(*Calculator).Sub+0
 ```
-We can see from the relocation directives that the virtual table generated by the compiler holds both the methods of `Adder` as well as those belonging to `Subber`, as we'd expect:
+Из директив перемещения видно, что виртуальная таблица, сгенерированная компилятором, содержит как методы `Adder`, так и методы, принадлежащие `Subber`, как мы и ожидали:
 ```
 rel 24+8 t=1 "".(*Calculator).Add+0
 rel 32+8 t=1 "".(*Calculator).Sub+0
 ```
 
-Like we said, there's no secret sauce when it comes to interface composition.
+Как мы и говорили, в композиции интерфейсов нет никакого секретного ингредиента.
 
-On an unrelated note, this little program demonstrates something that we had not seen up until now: since the generated `itab` is specifically tailored to *a pointer to* a `Constructor`, as opposed to a concrete value, this fact gets reflected both in its symbol-name (`go.itab.*"".Calculator,"".Mather`) as well as in the `_type` that it embeds (`type.*"".Calculator`).  
-This is consistent with the semantics used for naming method symbols, like we've seen earlier at the beginning of this chapter.
+Попутно отметим, что эта небольшая программа демонстрирует то, чего мы до сих пор не видели: поскольку сгенерированная `itab` специально предназначена для *указателя на* `Constructor`, а не для конкретного значения, это отражается как в имени её символа (`go.itab.*"".Calculator,"".Mather`), так и во встроенном в неё `_type` (`type.*"".Calculator`).  
+Это согласуется с семантикой, используемой для именования символов методов, которую мы видели в начале этой главы.
 
-## Assertions
+## Утверждения
 
-We'll close this chapter by looking at type assertions, both from an implementation and a cost standpoint.
+Завершим эту главу рассмотрением утверждений типа (type assertions) — как с точки зрения реализации, так и с точки зрения стоимости.
 
-### Type assertions
+### Утверждения типа
 
-Consider this short program ([eface_to_type.go](./eface_to_type.go)):
+Рассмотрим эту короткую программу ([eface_to_type.go](./eface_to_type.go)):
 ```Go
 var j uint32
 var Eface interface{} // outsmart compiler (avoid static inference)
@@ -1986,7 +2023,7 @@ func assertion() {
 }
 ```
 
-Here's the annotated assembly listing for `j = Eface.(uint32)`:
+Вот аннотированный ассемблерный листинг для `j = Eface.(uint32)`:
 ```Assembly
 0x0065 00101 MOVQ	"".Eface(SB), AX		;; AX = Eface._type
 0x006c 00108 MOVQ	"".Eface+8(SB), CX		;; CX = Eface.data
@@ -2009,10 +2046,10 @@ Here's the annotated assembly listing for `j = Eface.(uint32)`:
 0x00be 00190 NOP
 ```
 
-Nothing surprising in there: the code compares the address held by `Eface._type` with the address of `type.uint32`, which, as we've seen before, is the global symbol exposed by the standard library that holds the content of the `_type` structure which describes an `uint32`.  
-If the `_type` pointers match, then all is good and we're free to assign `*Eface.data` to `j`; otherwise, we call `runtime.panicdottypeE` to throw a panic message that precisely describes the mismatch.
+Ничего удивительного: код сравнивает адрес, хранящийся в `Eface._type`, с адресом `type.uint32`, который, как мы видели ранее, является глобальным символом, предоставляемым стандартной библиотекой и содержащим структуру `_type`, описывающую `uint32`.  
+Если указатели `_type` совпадают, всё хорошо, и мы можем присвоить `*Eface.data` в `j`; в противном случае мы вызываем `runtime.panicdottypeE`, чтобы выбросить панику с сообщением, точно описывающим несоответствие.
 
-`runtime.panicdottypeE` is a _very_ simple function that does no more than you'd expect ([src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L235-L245)):
+`runtime.panicdottypeE` — _очень_ простая функция, которая делает не больше, чем от неё ожидаешь ([src/runtime/iface.go](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/iface.go#L235-L245)):
 ```Go
 // panicdottypeE is called when doing an e.(T) conversion and the conversion fails.
 // have = the dynamic type we have.
@@ -2027,20 +2064,20 @@ func panicdottypeE(have, want, iface *_type) {
 }
 ```
 
-**What about performance?**
+**А что с производительностью?**
 
-Well, let's see what we've got here: a bunch of `MOV`s from main memory, a *very* predictable branch and, last but not least, a pointer dereference (`j = *Eface.data`) (which is only there because we've initialized our interface with a concrete value in the first place, otherwise we could just have copied the `Eface.data` pointer directly).
+Что ж, посмотрим, что у нас тут: несколько `MOV` из основной памяти, *очень* предсказуемое ветвление и, наконец, разыменование указателя (`j = *Eface.data`) (которое здесь только потому, что мы изначально инициализировали наш интерфейс конкретным значением, иначе мы могли бы просто скопировать указатель `Eface.data` напрямую).
 
-It's not even worth micro-benchmarking this, really.  
-Similarly to the overhead of dynamic dispatch that we've measured earlier, this is in and of itself, in theory, almost free. How much it'll really cost you in practice will most likely be a matter of how your code-path is designed with regard to cache-friendliness & al.  
-A simple micro-benchmark would probably be too skewed to tell us anything useful here, anyway.
+Это, честно говоря, даже не стоит микробенчмаркинга.  
+Подобно накладным расходам на динамическую диспетчеризацию, которые мы измеряли ранее, это само по себе, в теории, почти бесплатно. Сколько это будет стоить вам на практике, скорее всего, будет зависеть от того, как спроектирован ваш путь выполнения кода с точки зрения дружественности к кешу и т.п.  
+В любом случае простой микробенчмарк здесь, вероятно, был бы слишком искажён, чтобы сказать нам что-то полезное.
 
-All in all, we end up with the same old advice as usual: measure for your specific use case, check your processor's performance counters, and assert whether or not this has a visible impact on your hot path.  
-It might. It might not. It most likely doesn't.
+В итоге мы приходим к всё тому же старому совету: проводите измерения для вашего конкретного случая, проверяйте счётчики производительности процессора и определяйте, оказывает ли это заметное влияние на ваш горячий путь.  
+Может быть, да. Может быть, нет. Скорее всего, нет.
 
-### Type-switches
+### Переключатели типа
 
-Type-switches are a bit trickier, of course. Consider the following code ([eface_to_type.go](./eface_to_type.go)):
+Переключатели типа (type switches), конечно, немного хитрее. Рассмотрим следующий код ([eface_to_type.go](./eface_to_type.go)):
 ```Go
 var j uint32
 var Eface interface{} // outsmart compiler (avoid static inference)
@@ -2057,7 +2094,7 @@ func typeSwitch() {
 }
 ```
 
-This quite simple type-switch statement translates into the following assembly (annotated):
+Этот довольно простой оператор type switch транслируется в следующий ассемблер (с аннотациями):
 ```Assembly
 ;; switch v := Eface.(type)
 0x0065 00101 MOVQ	"".Eface(SB), AX	;; AX = Eface._type
@@ -2096,33 +2133,33 @@ This quite simple type-switch statement translates into the following assembly (
 0x00d3 00211 JMP	145			;; indirect jump to 163 (case uint16)
 ```
 
-Once again, if you meticulously step through the generated code and carefully read the corresponding annotations, you'll find that there's no dark magic in there.  
-The control flow might look a bit convoluted at first, as it jumps back and forth a lot, but other than it's a pretty faithful rendition of the original Go code.
+И снова, если вы внимательно пройдёте по сгенерированному коду и аккуратно прочитаете соответствующие аннотации, то обнаружите, что никакой чёрной магии там нет.  
+Поток управления поначалу может выглядеть немного запутанным, так как он много прыгает туда-сюда, но в остальном это довольно точное воспроизведение исходного кода на Go.
 
-There are quite a few interesting things to note, though.
+Тем не менее, стоит отметить несколько интересных моментов.
 
-**Note 1: Layout**
+**Замечание 1: Структура**
 
-First, notice the high-level layout of the generated code, which matches pretty closely the original switch statement:
-1. We find an initial block of instructions that loads the `_type` of the variable we're interested in, and checks for `nil` pointers, just in case.
-1. Then, we get N logical blocks that each correspond to one of the cases described in the original switch statement.
-1. And finally, one last block defines a kind of indirect jump table that allows the control flow to jump from one case to the next while making sure to properly reset dirty registers on the way.
+Во-первых, обратите внимание на общую структуру сгенерированного кода, которая довольно точно соответствует исходному оператору switch:
+1. Мы находим начальный блок инструкций, который загружает `_type` интересующей нас переменной и на всякий случай проверяет указатели на `nil`.
+1. Затем идут N логических блоков, каждый из которых соответствует одному из случаев (case), описанных в исходном операторе switch.
+1. И наконец, последний блок определяет своего рода таблицу косвенных переходов, которая позволяет потоку управления переходить от одного случая к следующему, при этом корректно сбрасывая «грязные» регистры по пути.
 
-While obvious in hindsight, that second point is pretty important, as it implies that the number of instructions generated by a type-switch statement is purely a factor of the number of cases that it describes.  
-In practice, this could lead to surprising performance issues as, for example, a massive type-switch statement with plenty of cases could generate a ton of instructions and end up thrashing the L1i cache if used on the wrong path.
+Хотя второй пункт задним числом очевиден, он довольно важен, поскольку подразумевает, что количество инструкций, генерируемых оператором type switch, зависит исключительно от количества описанных в нём случаев.  
+На практике это может привести к неожиданным проблемам с производительностью, так как, например, огромный оператор type switch с большим количеством случаев может сгенерировать тонну инструкций и в итоге вытеснять данные из кеша L1i, если используется не на том пути.
 
-Another interesting fact regarding the layout of our simple switch-statement above is the order in which the cases are set up in the generated code. In our original Go code, `case uint16` came first, followed by `case uint32`. In the assembly generated by the compiler, though, their orders have been reversed, with `case uint32` now being first and `case uint16` coming in second.  
-That this reordering is a net win for us in this particular case is nothing but mere luck, AFAICT. In fact, if you take the time to experiment a bit with type-switches, especially ones with more than two cases, you'll find that the compiler always shuffles the cases using some kind of deterministic heuristics.  
-What those heuristics are, I don't know (but as always, I'd love to if you do).
+Ещё один интересный факт, касающийся структуры нашего простого оператора switch выше, — порядок, в котором случаи расположены в сгенерированном коде. В нашем исходном коде на Go сначала шёл `case uint16`, а за ним `case uint32`. Однако в ассемблере, сгенерированном компилятором, их порядок поменялся: теперь первым идёт `case uint32`, а вторым — `case uint16`.  
+То, что эта перестановка в данном конкретном случае оказалась нам на руку, — не более чем удача, насколько я могу судить. На самом деле, если вы потратите время на эксперименты с переключателями типа, особенно с более чем двумя случаями, вы обнаружите, что компилятор всегда перемешивает случаи, используя какие-то детерминированные эвристики.  
+Что это за эвристики, я не знаю (но, как всегда, буду рад узнать, если знаете вы).
 
-**Note 2: O(n)**
+**Замечание 2: O(n)**
 
-Second, notice how the control flow blindly jumps from one case to the next, until it either lands on one that evaluates to true or finally reaches the end of the switch statement.
+Во-вторых, обратите внимание, как поток управления вслепую переходит от одного случая к следующему, пока не попадёт на тот, который вычисляется в true, или пока наконец не достигнет конца оператора switch.
 
-Once again, while obvious when one actually stops to think about it ("how else could it work?"), this is easy to overlook when reasoning at a higher-level. In practice, this means that the cost of evaluating a type-switch statement grows linearly with its number of cases: it's `O(n)`.  
-Likewise, evaluating a type-switch statement with N cases effectively has the same time-complexity as evaluating N type-assertions. As we've said, there's no magic here.
+И снова, хотя это очевидно, если остановиться и подумать («а как ещё это могло бы работать?»), это легко упустить из виду, рассуждая на более высоком уровне. На практике это означает, что стоимость вычисления оператора type switch растёт линейно с количеством его случаев: это `O(n)`.  
+Аналогично, вычисление оператора type switch с N случаями фактически имеет ту же временную сложность, что и вычисление N утверждений типа. Как мы и говорили, никакой магии здесь нет.
 
-It's easy to confirm this with a bunch of benchmarks ([eface_to_type_test.go](./eface_to_type_test.go)):
+Это легко подтвердить парой бенчмарков ([eface_to_type_test.go](./eface_to_type_test.go)):
 ```Go
 var j uint32
 var eface interface{} = uint32(42)
@@ -2170,29 +2207,29 @@ name                        time/op
 EfaceToType/switch-small-8  1.91ns ± 2%
 EfaceToType/switch-big-8    3.52ns ± 1%
 ```
-With all its extra cases, the second type-switch does take almost twice as long per iteration indeed.
+Со всеми своими дополнительными случаями второй type switch действительно выполняется почти вдвое дольше за итерацию.
 
-As an interesting exercise for the reader, try adding a `case uint32` in either one of the benchmarks above (anywhere), you'll see their performances improve drastically:
+В качестве интересного упражнения для читателя попробуйте добавить `case uint32` в любой из бенчмарков выше (в любое место), и вы увидите, как их производительность резко улучшится:
 ```Bash
 benchstat <(go test -benchtime=1s -bench=. -count=3 ./eface_to_type_test.go)
 name                        time/op
 EfaceToType/switch-small-8  1.63ns ± 1%
 EfaceToType/switch-big-8    2.17ns ± 1%
 ```
-Using all the tools and knowledge that we've gathered during this chapter, you should be able to explain the rationale behind the numbers. Have fun!
+Используя все инструменты и знания, собранные в этой главе, вы должны суметь объяснить причины этих цифр. Удачи!
 
-**Note 3: Type hashes & pointer comparisons**
+**Замечание 3: Хеши типов и сравнение указателей**
 
-Finally, notice how the type comparisons in each cases are always done in two phases:
-1. The types' hashes (`_type.hash`) are compared, and then
-2. if they match, the respective memory-addresses of each `_type` pointers are compared directly.
+Наконец, обратите внимание, что сравнение типов в каждом случае всегда выполняется в два этапа:
+1. Сравниваются хеши типов (`_type.hash`), а затем,
+2. если они совпадают, напрямую сравниваются соответствующие адреса в памяти каждого указателя `_type`.
 
-Since each `_type` structure is generated once by the compiler and stored in a global variable in the `.rodata` section, we are guaranteed that each type gets assigned a unique address for the lifetime of the program.
+Поскольку каждая структура `_type` генерируется компилятором один раз и хранится в глобальной переменной в секции `.rodata`, гарантируется, что каждому типу присваивается уникальный адрес на всё время жизни программы.
 
-In that context, it makes sense to do this extra pointer comparison in order to make sure that the successful match wasn't simply the result of a hash collision.. but then this raises an obvious question: why not just compare the pointers directly in the first place, and drop the notion of type hashes altogether? Especially when simple type assertions, as we've seen earlier, don't use type hashes at all.  
-The answer is I don't have the slightest clue, and certainly would love some enlightment on this. As always, feel free to open an issue if you know more.
+В этом контексте имеет смысл выполнять это дополнительное сравнение указателей, чтобы убедиться, что успешное совпадение не было просто результатом коллизии хешей.. но тогда возникает очевидный вопрос: почему бы просто не сравнивать указатели напрямую с самого начала и не отказаться от понятия хешей типов вообще? Тем более что простые утверждения типа, как мы видели ранее, вообще не используют хеши типов.  
+Ответ: я не имею ни малейшего понятия и, конечно, был бы рад, если бы кто-то меня просветил. Как всегда, не стесняйтесь открыть issue, если знаете больше.
 
-Speaking of type hashes, how is it that we know that `$-800397251` corresponds to `type.uint32.hash` and `$-269349216` to `type.uint16.hash`, you might wonder? The hard way, of course ([eface_type_hash.go](./eface_type_hash.go)):
+Кстати о хешах типов: как мы узнали, что `$-800397251` соответствует `type.uint32.hash`, а `$-269349216` — `type.uint16.hash`, спросите вы? Конечно же, трудным путём ([eface_type_hash.go](./eface_type_hash.go)):
 ```Go
 // simplified definitions of runtime's eface & _type types
 type eface struct {
@@ -2223,18 +2260,18 @@ eface<uint32>._type.hash = -800397251
 eface<uint16>._type.hash = -269349216
 ```
 
-## Conclusion
+## Заключение
 
-That's it for interfaces.
+Вот и всё об интерфейсах.
 
-I hope this chapter has given you most of the answers you were looking for when it comes to interfaces and their innards. Most importantly, it should have provided you with all the necessary tools and skills required to dig further whenever you'd need to.
+Надеюсь, эта глава дала вам большинство ответов, которые вы искали относительно интерфейсов и их внутреннего устройства. А главное, она должна была снабдить вас всеми необходимыми инструментами и навыками, чтобы копать дальше, когда вам это понадобится.
 
-If you have any questions or suggestions, don't hesitate to open an issue with the `chapter2:` prefix!
+Если у вас есть вопросы или предложения, не стесняйтесь открыть issue с префиксом `chapter2:`!
 
-## Links
+## Ссылки
 
-- [[Official] Go 1.1 Function Calls](https://docs.google.com/document/d/1bMwCey-gmqZVTpRax-ESeVuZGmjwbocYs1iHplK-cjo/pub)
-- [[Official] The Go Programming Language Specification](https://golang.org/ref/spec)
+- [[Официально] Go 1.1 Function Calls](https://docs.google.com/document/d/1bMwCey-gmqZVTpRax-ESeVuZGmjwbocYs1iHplK-cjo/pub)
+- [[Официально] The Go Programming Language Specification](https://golang.org/ref/spec)
 - [The Gold linker by Ian Lance Taylor](https://lwn.net/Articles/276782/)
 - [ELF: a linux executable walkthrough](https://i.imgur.com/EL7lT1i.png)
 - [VMA vs LMA?](https://www.embeddedrelated.com/showthread/comp.arch.embedded/77071-1.php)

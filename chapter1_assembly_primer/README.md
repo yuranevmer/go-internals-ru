@@ -6,59 +6,63 @@ $ go version
 go version go1.10 linux/amd64
 ```
 
-# Chapter I: A Primer on Go Assembly
+# Глава I: Учебник по ассемблеру Go
 
-Developing some familiarity with Go's abstract assembly language is a must before we can start delving into the implementation of the runtime & standard library.  
-This quick guide should hopefully get you up-to-speed.
+Необходимо ознакомиться с абстрактным языком ассемблера Go, прежде чем мы начнем углубляться в реализацию среды выполнения и стандартной библиотеки.  
+Надеюсь, это краткое руководство поможет вам быстрее освоиться.
 
 ---
 
-**Table of Contents**
+**Содержание**
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
 
-- ["Pseudo-assembly"](#pseudo-assembly)
-- [Decomposing a simple program](#decomposing-a-simple-program)
-  - [Dissecting `add`](#dissecting-add)
-  - [Dissecting `main`](#dissecting-main)
-- [A word about goroutines, stacks and splits](#a-word-about-goroutines-stacks-and-splits)
-  - [Stacks](#stacks)
-  - [Splits](#splits)
-  - [Minus some subtleties](#minus-some-subtleties)
-- [Conclusion](#conclusion)
-- [Links](#links)
+- ["Псевдо-ассемблер"](#псевдо-ассемблер)
+- [Разбор простой программы](#разбор-простой-программы)
+  - [Разбираем `add`](#разбираем-add)
+  - [Разбираем `main`](#разбираем-main)
+- [Пара слов о горутинах, стеках и их разделении](#пара-слов-о-горутинах-стеках-и-их-разделении)
+  - [Стеки](#стеки)
+  - [Разделение](#разделение)
+  - [За вычетом некоторых тонкостей](#за-вычетом-некоторых-тонкостей)
+- [Заключение](#заключение)
+- [Ссылки](#ссылки)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
 
 ---
 
-- *This chapter assumes some basic knowledge of any kind of assembler.*
-- *If and when running into architecture-specific matters, always assume `linux/amd64`.*
-- *We will always work with compiler optimizations **enabled**.*
-- *Quoted text and/or comments always come from the official documentation and/or codebase, unless stated otherwise.*
+- *Эта глава предполагает наличие некоторых базовых знаний любого вида ассемблера.*
+- *Если и когда вы сталкиваетесь с проблемами, связанными с архитектурой, всегда предполагайте `linux/amd64`.*
+- *Мы всегда будем работать с **включенными** оптимизациями компилятора.*
+- *Цитируемый текст и/или комментарии всегда берутся из официальной документации и/или кодовой базы, если не указано иное.*
 
-## "Pseudo-assembly"
+## "Псевдо-ассемблер"
 
-The Go compiler outputs an abstract, portable form of assembly that doesn't actually map to any real hardware. The Go assembler then uses this pseudo-assembly output in order to generate concrete, machine-specific instructions for the targeted hardware.  
-This extra layer has many benefits, the main one being how easy it makes porting Go to new architectures. For more information, have a look at Rob Pike's *The Design of the Go Assembler*, listed in the links at the end of this chapter.
+Компилятор Go выдает абстрактную, переносимую форму ассемблера, которая на самом деле не соответствует никакому реальному оборудованию. Затем ассемблер Go использует этот псевдо-ассемблерный вывод для генерации конкретных машинно-специфичных инструкций для целевого оборудования.  
+Этот дополнительный уровень имеет много преимуществ, главным из которых является то, насколько легко он делает портирование Go на новые архитектуры. Для получения дополнительной информации ознакомьтесь с *The Design of the Go Assembler* Роба Пайка, указанной в ссылках в конце этой главы.
 
 > The most important thing to know about Go's assembler is that it is not a direct representation of the underlying machine. Some of the details map precisely to the machine, but some do not. This is because the compiler suite needs no assembler pass in the usual pipeline. Instead, the compiler operates on a kind of semi-abstract instruction set, and instruction selection occurs partly after code generation. The assembler works on the semi-abstract form, so when you see an instruction like MOV what the toolchain actually generates for that operation might not be a move instruction at all, perhaps a clear or load. Or it might correspond exactly to the machine instruction with that name. In general, machine-specific operations tend to appear as themselves, while more general concepts like memory move and subroutine call and return are more abstract. The details vary with architecture, and we apologize for the imprecision; the situation is not well-defined.
 
+Самое важное, что нужно знать об ассемблере Go, это то, что он не является прямым представлением базовой машины. Некоторые детали точно соответствуют машине, но некоторые — нет. Это связано с тем, что набору компиляторов не требуется проход ассемблера в обычном конвейере. Вместо этого компилятор работает с своего рода полуабстрактным набором инструкций, а выбор инструкций происходит частично после генерации кода. Ассемблер работает с полуабстрактной формой, поэтому, когда вы видите инструкцию типа MOV, то, что на самом деле генерирует инструментарий для этой операции, может быть вовсе не инструкцией перемещения, а, возможно, очисткой или загрузкой. Или это может точно соответствовать машинной инструкции с таким именем. В целом машинно-специфические операции, как правило, выглядят как они сами, в то время как более общие концепции, такие как перемещение памяти и вызов и возврат подпрограммы, более абстрактны. Детали различаются в зависимости от архитектуры, и мы приносим извинения за неточность; ситуация не является четко определенной.
+
 > The assembler program is a way to parse a description of that semi-abstract instruction set and turn it into instructions to be input to the linker.
 
-## Decomposing a simple program
+Программа-ассемблер — это способ разобрать описание этого полуабстрактного набора инструкций и превратить его в инструкции, подаваемые на вход компоновщику.
 
-Consider the following Go code ([direct_topfunc_call.go](./direct_topfunc_call.go)):
+## Разбор простой программы
+
+Рассмотрим следующий код на Go ([direct_topfunc_call.go](./direct_topfunc_call.go)):
 ```Go
 //go:noinline
 func add(a, b int32) (int32, bool) { return a + b, true }
 
 func main() { add(10, 32) }
 ```
-*(Note the `//go:noinline` compiler-directive here... Don't get bitten.)*
+*(Обратите внимание на директиву компилятора `//go:noinline`... Не попадитесь.)*
 
-Let's compile this down to assembly:
+Скомпилируем это в ассемблер:
 ```
 $ GOOS=linux GOARCH=amd64 go tool compile -S direct_topfunc_call.go
 ```
@@ -74,7 +78,7 @@ $ GOOS=linux GOARCH=amd64 go tool compile -S direct_topfunc_call.go
   0x0013 RET
 
 0x0000 TEXT		"".main(SB), $24-0
-  ;; ...omitted stack-split prologue...
+  ;; ...пролог разделения стека опущен...
   0x000f SUBQ		$24, SP
   0x0013 MOVQ		BP, 16(SP)
   0x0018 LEAQ		16(SP), BP
@@ -87,25 +91,25 @@ $ GOOS=linux GOARCH=amd64 go tool compile -S direct_topfunc_call.go
   0x0030 MOVQ		16(SP), BP
   0x0035 ADDQ		$24, SP
   0x0039 RET
-  ;; ...omitted stack-split epilogue...
+  ;; ...эпилог разделения стека опущен...
 ```
 
-We'll dissect those 2 functions line-by-line in order to get a better understanding of what the compiler is doing.
+Мы разберем эти 2 функции построчно, чтобы лучше понять, что делает компилятор.
 
-### Dissecting `add`
+### Разбираем `add`
 
 ```Assembly
 0x0000 TEXT "".add(SB), NOSPLIT, $0-16
 ```
 
-- `0x0000`: Offset of the current instruction, relative to the start of the function.
+- `0x0000`: смещение текущей инструкции относительно начала функции.
 
-- `TEXT "".add`: The `TEXT` directive declares the `"".add` symbol as part of the `.text` section (i.e. runnable code) and indicates that the instructions that follow are the body of the function.  
-The empty string `""` will be replaced by the name of the current package at link-time: i.e., `"".add` will become `main.add` once linked into our final binary.
+- `TEXT "".add`: директива `TEXT` объявляет символ `"".add` как часть секции `.text` (т.е. исполняемого кода) и указывает, что следующие за ней инструкции являются телом функции.  
+Пустая строка `""` будет заменена именем текущего пакета во время компоновки: т.е. `"".add` станет `main.add`, когда будет скомпонован в итоговый бинарный файл.
 
-- `(SB)`: `SB` is the virtual register that holds the "static-base" pointer, i.e. the address of the beginning of the address-space of our program.  
-`"".add(SB)` declares that our symbol is located at some constant offset (computed by the linker) from the start of our address-space. Put differently, it has an absolute, direct address: it's a global function symbol.  
-Good ol' `objdump` will confirm all of that for us:
+- `(SB)`: `SB` — это виртуальный регистр, который хранит указатель "static-base" (статическая база), т.е. адрес начала адресного пространства нашей программы.  
+`"".add(SB)` объявляет, что наш символ расположен по некоторому постоянному смещению (вычисляемому компоновщиком) от начала нашего адресного пространства. Иначе говоря, у него абсолютный, прямой адрес: это символ глобальной функции.  
+Старый добрый `objdump` подтвердит нам всё это:
 ```
 $ objdump -j .text -t direct_topfunc_call | grep 'main.add'
 000000000044d980 g     F .text	000000000000000f main.add
@@ -113,13 +117,20 @@ $ objdump -j .text -t direct_topfunc_call | grep 'main.add'
 > All user-defined symbols are written as offsets to the pseudo-registers FP (arguments and locals) and SB (globals).  
 > The SB pseudo-register can be thought of as the origin of memory, so the symbol foo(SB) is the name foo as an address in memory.
 
-- `NOSPLIT`: Indicates to the compiler that it should *not* insert the *stack-split* preamble, which checks whether the current stack needs to be grown.  
-In the case of our `add` function, the compiler has set the flag by itself: it is smart enough to figure that, since `add` has no local variables and no stack-frame of its own, it simply cannot outgrow the current stack; thus it'd be a complete waste of CPU cycles to run these checks at each call site.  
-> "NOSPLIT": Don't insert the preamble to check if the stack must be split. The frame for the routine, plus anything it calls, must fit in the spare space at the top of the stack segment. Used to protect routines such as the stack splitting code itself.  
-We'll have a quick word about goroutines and stack-splits at the end this chapter.
+Все пользовательские символы записываются как смещения относительно псевдорегистров FP (аргументы и локальные переменные) и SB (глобальные).  
+Псевдорегистр SB можно рассматривать как начало памяти, поэтому символ foo(SB) — это имя foo как адрес в памяти.
 
-- `$0-16`: `$0` denotes the size in bytes of the stack-frame that will be allocated; while `$16` specifies the size of the arguments passed in by the caller.  
+- `NOSPLIT`: указывает компилятору, что он *не* должен вставлять преамбулу *разделения стека* (*stack-split*), которая проверяет, нужно ли увеличить текущий стек.  
+В случае нашей функции `add` компилятор сам установил этот флаг: он достаточно умён, чтобы понять, что, поскольку у `add` нет локальных переменных и собственного кадра стека, она просто не может выйти за пределы текущего стека; таким образом, выполнять эти проверки при каждом вызове было бы пустой тратой процессорных тактов.  
+> "NOSPLIT": Don't insert the preamble to check if the stack must be split. The frame for the routine, plus anything it calls, must fit in the spare space at the top of the stack segment. Used to protect routines such as the stack splitting code itself.  
+
+"NOSPLIT": не вставлять преамбулу, проверяющую, нужно ли разделять стек. Кадр подпрограммы, плюс всё, что она вызывает, должны поместиться в свободное место наверху сегмента стека. Используется для защиты подпрограмм, таких как сам код разделения стека.  
+Мы кратко поговорим о горутинах и разделении стека в конце этой главы.
+
+- `$0-16`: `$0` обозначает размер в байтах кадра стека, который будет выделен; а `$16` указывает размер аргументов, передаваемых вызывающей стороной.  
 > In the general case, the frame size is followed by an argument size, separated by a minus sign. (It's not a subtraction, just idiosyncratic syntax.) The frame size $24-8 states that the function has a 24-byte frame and is called with 8 bytes of argument, which live on the caller's frame. If NOSPLIT is not specified for the TEXT, the argument size must be provided. For assembly functions with Go prototypes, go vet will check that the argument size is correct.
+
+В общем случае за размером кадра следует размер аргументов, отделённый знаком минус. (Это не вычитание, а просто своеобразный синтаксис.) Размер кадра $24-8 означает, что функция имеет 24-байтовый кадр и вызывается с 8 байтами аргументов, которые находятся в кадре вызывающей стороны. Если для TEXT не указан NOSPLIT, размер аргументов должен быть указан. Для ассемблерных функций с прототипами на Go команда go vet проверит, что размер аргументов правильный.
 
 ```Assembly
 0x0000 FUNCDATA $0, gclocals·f207267fbf96a0178e8758c6e3e0ce28(SB)
@@ -128,33 +139,39 @@ We'll have a quick word about goroutines and stack-splits at the end this chapte
 
 > The FUNCDATA and PCDATA directives contain information for use by the garbage collector; they are introduced by the compiler.
 
-Don't worry about this for now; we'll come back to it when diving into garbage collection later in the book.
+Директивы FUNCDATA и PCDATA содержат информацию для использования сборщиком мусора; они вставляются компилятором.
+
+Пока не беспокойтесь об этом; мы вернёмся к этому, когда будем погружаться в сборку мусора позже в этой книге.
 
 ```Assembly
 0x0000 MOVL "".b+12(SP), AX
 0x0004 MOVL "".a+8(SP), CX
 ```
 
-The Go calling convention mandates that every argument must be passed on the stack, using the pre-reserved space on the caller's stack-frame.  
-It is the caller's responsibility to grow (and shrink back) the stack appropriately so that arguments can be passed to the callee, and potential return-values passed back to the caller.
+Соглашение о вызовах Go требует, чтобы каждый аргумент передавался через стек, с использованием заранее зарезервированного пространства в кадре стека вызывающей стороны.  
+Вызывающая сторона отвечает за то, чтобы соответствующим образом увеличить (и затем уменьшить обратно) стек, чтобы аргументы можно было передать вызываемой функции, а возможные возвращаемые значения — обратно вызывающей стороне.
 
-The Go compiler never generates instructions from the PUSH/POP family: the stack is grown or shrunk by respectively decrementing or incrementing the ~virtual~ hardware stack pointer `SP`.  
-*[UPDATE: We've discussed about this matter in [issue #21: about SP register](https://github.com/teh-cmc/go-internals/issues/21).]*  
+Компилятор Go никогда не генерирует инструкции из семейства PUSH/POP: стек увеличивается или уменьшается соответственно уменьшением или увеличением ~виртуального~ аппаратного указателя стека `SP`.  
+*[UPDATE: Мы обсуждали этот вопрос в [issue #21: about SP register](https://github.com/teh-cmc/go-internals/issues/21).]*  
 > The SP pseudo-register is a virtual stack pointer used to refer to frame-local variables and the arguments being prepared for function calls. It points to the top of the local stack frame, so references should use negative offsets in the range [−framesize, 0): x-8(SP), y-4(SP), and so on.
 
-Although the official documentation states that "*All user-defined symbols are written as offsets to the pseudo-register FP (arguments and locals)*", this is only ever true for hand-written code.  
-Like most recent compilers, the Go tool suite always references argument and locals using offsets from the stack-pointer directly in the code it generates. This allows for the frame-pointer to be used as an extra general-purpose register on platform with fewer registers (e.g. x86).  
-Have a look at *Stack frame layout on x86-64* in the links at the end of this chapter if you enjoy this kind of nitty gritty details.  
-*[UPDATE: We've discussed about this matter in [issue #2: Frame pointer](https://github.com/teh-cmc/go-internals/issues/2).]*
+Псевдорегистр SP — это виртуальный указатель стека, используемый для обращения к локальным переменным кадра и к аргументам, подготавливаемым для вызовов функций. Он указывает на вершину локального кадра стека, поэтому ссылки должны использовать отрицательные смещения в диапазоне [−framesize, 0): x-8(SP), y-4(SP) и так далее.
 
-`"".b+12(SP)` and `"".a+8(SP)` respectively refer to the addresses 12 bytes and 8 bytes below the top of the stack (remember: it grows downwards!).  
-`.a` and `.b` are arbitrary aliases given to the referred locations; although *they have absolutely no semantic meaning* whatsoever, they are mandatory when using relative addressing on virtual registers.
-The documentation about the virtual frame-pointer has some to say about this:
+Хотя официальная документация утверждает, что "*All user-defined symbols are written as offsets to the pseudo-register FP (arguments and locals)*" ("*все пользовательские символы записываются как смещения относительно псевдорегистра FP (аргументы и локальные переменные)*"), это верно только для кода, написанного вручную.  
+Как и большинство современных компиляторов, инструментарий Go в генерируемом им коде всегда обращается к аргументам и локальным переменным, используя смещения непосредственно от указателя стека. Это позволяет использовать указатель кадра как дополнительный регистр общего назначения на платформах с небольшим количеством регистров (например, x86).  
+Взгляните на *Stack frame layout on x86-64* в ссылках в конце этой главы, если вам нравятся подобные мельчайшие подробности.  
+*[UPDATE: Мы обсуждали этот вопрос в [issue #2: Frame pointer](https://github.com/teh-cmc/go-internals/issues/2).]*
+
+`"".b+12(SP)` и `"".a+8(SP)` ссылаются соответственно на адреса на 12 и 8 байт ниже вершины стека (помните: он растёт вниз!).  
+`.a` и `.b` — это произвольные псевдонимы, данные адресуемым ячейкам; хотя *они не имеют абсолютно никакого семантического значения*, они обязательны при использовании относительной адресации на виртуальных регистрах.
+Документация о виртуальном указателе кадра говорит об этом следующее:
 > The FP pseudo-register is a virtual frame pointer used to refer to function arguments. The compilers maintain a virtual frame pointer and refer to the arguments on the stack as offsets from that pseudo-register. Thus 0(FP) is the first argument to the function, 8(FP) is the second (on a 64-bit machine), and so on. However, when referring to a function argument this way, it is necessary to place a name at the beginning, as in first_arg+0(FP) and second_arg+8(FP). (The meaning of the offset —offset from the frame pointer— distinct from its use with SB, where it is an offset from the symbol.) The assembler enforces this convention, rejecting plain 0(FP) and 8(FP). The actual name is semantically irrelevant but should be used to document the argument's name.
 
-Finally, there are two important things to note here:
-1. The first argument `a` is not located at `0(SP)`, but rather at `8(SP)`; that's because the caller stores its return-address in `0(SP)` via the `CALL` pseudo-instruction.
-2. Arguments are passed in reverse-order; i.e. the first argument is the closest to the top of the stack.
+Псевдорегистр FP — это виртуальный указатель кадра, используемый для обращения к аргументам функции. Компиляторы поддерживают виртуальный указатель кадра и обращаются к аргументам на стеке как к смещениям от этого псевдорегистра. Таким образом, 0(FP) — это первый аргумент функции, 8(FP) — второй (на 64-битной машине) и так далее. Однако при обращении к аргументу функции таким образом необходимо указывать имя в начале, как в first_arg+0(FP) и second_arg+8(FP). (Значение смещения — смещение от указателя кадра — отличается от его использования с SB, где это смещение от символа.) Ассемблер принудительно следит за соблюдением этого соглашения, отвергая простые 0(FP) и 8(FP). Само имя семантически не важно, но должно использоваться для документирования имени аргумента.
+
+Наконец, здесь следует отметить две важные вещи:
+1. Первый аргумент `a` расположен не по адресу `0(SP)`, а по адресу `8(SP)`; это потому, что вызывающая сторона сохраняет свой адрес возврата в `0(SP)` с помощью псевдоинструкции `CALL`.
+2. Аргументы передаются в обратном порядке; т.е. первый аргумент находится ближе всего к вершине стека.
 
 ```Assembly
 0x0008 ADDL CX, AX
@@ -162,39 +179,42 @@ Finally, there are two important things to note here:
 0x000e MOVB $1, "".~r3+20(SP)
 ```
 
-`ADDL` does the actual addition of the two **L**ong-words (i.e. 4-byte values) stored in `AX` and `CX`, then stores the final result in `AX`.  
-That result is then moved over to `"".~r2+16(SP)`, where the caller had previously reserved some stack space and expects to find its return values. Once again, `"".~r2` has no semantic meaning here.
+`ADDL` выполняет само сложение двух **L**ong-слов (т.е. 4-байтовых значений), хранящихся в `AX` и `CX`, затем сохраняет итоговый результат в `AX`.  
+Затем этот результат перемещается в `"".~r2+16(SP)`, где вызывающая сторона заранее зарезервировала место на стеке и ожидает найти свои возвращаемые значения. Опять же, `"".~r2` здесь не имеет семантического значения.
 
-To demonstrate how Go handles multiple return-values, we're also returning a constant `true` boolean value.  
-The mechanics at play are exactly the same as for our first return value; only the offset relative to `SP` changes.
+Чтобы продемонстрировать, как Go обрабатывает несколько возвращаемых значений, мы также возвращаем константное логическое значение `true`.  
+Механика здесь точно такая же, как и для нашего первого возвращаемого значения; меняется только смещение относительно `SP`.
 
 ```Assembly
 0x0013 RET
 ```
 
-A final `RET` pseudo-instruction tells the Go assembler to insert whatever instructions are required by the calling convention of the target platform in order to properly return from a subroutine call.  
-Most likely this will cause the code to pop off the return-address stored at `0(SP)` then jump back to it.
+Последняя псевдоинструкция `RET` указывает ассемблеру Go вставить те инструкции, которые требуются соглашением о вызовах целевой платформы для корректного возврата из вызова подпрограммы.  
+Скорее всего, это приведёт к тому, что код извлечёт адрес возврата, сохранённый в `0(SP)`, и затем перейдёт по нему.
 
 > The last instruction in a TEXT block must be some sort of jump, usually a RET (pseudo-)instruction.
 > (If it's not, the linker will append a jump-to-itself instruction; there is no fallthrough in TEXTs.)
 
-That's a lot of syntax and semantics to ingest all at once. Here's a quick inlined summary of what we've just covered:
+Последняя инструкция в блоке TEXT должна быть каким-либо переходом, обычно (псевдо)инструкцией RET.
+(Если это не так, компоновщик добавит инструкцию перехода на саму себя; в блоках TEXT нет "проваливания" (fallthrough).)
+
+Это довольно много синтаксиса и семантики, чтобы усвоить всё сразу. Вот краткое встроенное резюме того, что мы только что рассмотрели:
 ```Assembly
-;; Declare global function symbol "".add (actually main.add once linked)
-;; Do not insert stack-split preamble
-;; 0 bytes of stack-frame, 16 bytes of arguments passed in
+;; Объявить символ глобальной функции "".add (после компоновки — main.add)
+;; Не вставлять преамбулу разделения стека
+;; 0 байт кадра стека, 16 байт передаваемых аргументов
 ;; func add(a, b int32) (int32, bool)
 0x0000 TEXT	"".add(SB), NOSPLIT, $0-16
-  ;; ...omitted FUNCDATA stuff...
-  0x0000 MOVL	"".b+12(SP), AX	    ;; move second Long-word (4B) argument from caller's stack-frame into AX
-  0x0004 MOVL	"".a+8(SP), CX	    ;; move first Long-word (4B) argument from caller's stack-frame into CX
-  0x0008 ADDL	CX, AX		    ;; compute AX=CX+AX
-  0x000a MOVL	AX, "".~r2+16(SP)   ;; move addition result (AX) into caller's stack-frame
-  0x000e MOVB	$1, "".~r3+20(SP)   ;; move `true` boolean (constant) into caller's stack-frame
-  0x0013 RET			    ;; jump to return address stored at 0(SP)
+  ;; ...FUNCDATA опущено...
+  0x0000 MOVL	"".b+12(SP), AX	    ;; переместить второй аргумент Long-word (4Б) из кадра стека вызывающей стороны в AX
+  0x0004 MOVL	"".a+8(SP), CX	    ;; переместить первый аргумент Long-word (4Б) из кадра стека вызывающей стороны в CX
+  0x0008 ADDL	CX, AX		    ;; вычислить AX=CX+AX
+  0x000a MOVL	AX, "".~r2+16(SP)   ;; переместить результат сложения (AX) в кадр стека вызывающей стороны
+  0x000e MOVB	$1, "".~r3+20(SP)   ;; переместить логическое значение `true` (константу) в кадр стека вызывающей стороны
+  0x0013 RET			    ;; перейти по адресу возврата, сохранённому в 0(SP)
 ```
 
-All in all, here's a visual representation of what the stack looks like when `main.add` has finished executing:
+В итоге вот визуальное представление того, как выглядит стек, когда `main.add` завершила выполнение:
 ```
    |    +-------------------------+ <-- 32(SP)              
    |    |                         |                         
@@ -226,33 +246,33 @@ All in all, here's a visual representation of what the stack looks like when `ma
 ```
 <!-- https://textik.com/#af55d3485eaa56f2 -->
 
-### Dissecting `main`
+### Разбираем `main`
 
-We'll spare you some unnecessary scrolling, here's a reminder of what our `main` function looks like:
+Избавим вас от лишней прокрутки — вот напоминание о том, как выглядит наша функция `main`:
 ```Assembly
 0x0000 TEXT		"".main(SB), $24-0
-  ;; ...omitted stack-split prologue...
+  ;; ...пролог разделения стека опущен...
   0x000f SUBQ		$24, SP
   0x0013 MOVQ		BP, 16(SP)
   0x0018 LEAQ		16(SP), BP
-  ;; ...omitted FUNCDATA stuff...
+  ;; ...FUNCDATA опущено...
   0x001d MOVQ		$137438953482, AX
   0x0027 MOVQ		AX, (SP)
-  ;; ...omitted PCDATA stuff...
+  ;; ...PCDATA опущено...
   0x002b CALL		"".add(SB)
   0x0030 MOVQ		16(SP), BP
   0x0035 ADDQ		$24, SP
   0x0039 RET
-  ;; ...omitted stack-split epilogue...
+  ;; ...эпилог разделения стека опущен...
 ```
 
 ```Assembly
 0x0000 TEXT "".main(SB), $24-0
 ```
 
-Nothing new here:
-- `"".main` (`main.main` once linked) is a global function symbol in the `.text` section, whose address is some constant offset from the beginning of our address-space.
-- It allocates a 24 bytes stack-frame and doesn't receive any argument nor does it return any value.
+Ничего нового:
+- `"".main` (`main.main` после компоновки) — это символ глобальной функции в секции `.text`, адрес которого — некоторое постоянное смещение от начала нашего адресного пространства.
+- Она выделяет кадр стека размером 24 байта, не принимает никаких аргументов и не возвращает никаких значений.
 
 ```Assembly
 0x000f SUBQ     $24, SP
@@ -260,25 +280,25 @@ Nothing new here:
 0x0018 LEAQ     16(SP), BP
 ```
 
-As we mentioned above, the Go calling convention mandates that every argument must be passed on the stack.
+Как мы упоминали выше, соглашение о вызовах Go требует, чтобы каждый аргумент передавался через стек.
 
-Our caller, `main`, grows its stack-frame by 24 bytes (*remember that the stack grows downwards, so `SUBQ` here actually makes the stack-frame bigger*) by decrementing the virtual stack-pointer.
-Of those 24 bytes:
-- 8 bytes (`16(SP)`-`24(SP)`) are used to store the current value of the frame-pointer `BP` (*the real one!*) to allow for stack-unwinding and facilitate debugging
-- 1+3 bytes (`12(SP)`-`16(SP)`) are reserved for the second return value (`bool`) plus 3 bytes of necessary alignment on `amd64`
-- 4 bytes (`8(SP)`-`12(SP)`) are reserved for the first return value (`int32`)
-- 4 bytes (`4(SP)`-`8(SP)`) are reserved for the value of argument `b (int32)`
-- 4 bytes (`0(SP)`-`4(SP)`) are reserved for the value of argument `a (int32)`
+Наша вызывающая функция, `main`, увеличивает свой кадр стека на 24 байта (*помните, что стек растёт вниз, поэтому `SUBQ` здесь на самом деле делает кадр стека больше*), уменьшая виртуальный указатель стека.
+Из этих 24 байт:
+- 8 байт (`16(SP)`-`24(SP)`) используются для хранения текущего значения указателя кадра `BP` (*настоящего!*), чтобы сделать возможной раскрутку стека и облегчить отладку
+- 1+3 байта (`12(SP)`-`16(SP)`) зарезервированы для второго возвращаемого значения (`bool`) плюс 3 байта необходимого выравнивания на `amd64`
+- 4 байта (`8(SP)`-`12(SP)`) зарезервированы для первого возвращаемого значения (`int32`)
+- 4 байта (`4(SP)`-`8(SP)`) зарезервированы для значения аргумента `b (int32)`
+- 4 байта (`0(SP)`-`4(SP)`) зарезервированы для значения аргумента `a (int32)`
 
-Finally, following the growth of the stack, `LEAQ` computes the new address of the frame-pointer and stores it in `BP`.
+Наконец, после увеличения стека `LEAQ` вычисляет новый адрес указателя кадра и сохраняет его в `BP`.
 
 ```Assembly
 0x001d MOVQ     $137438953482, AX
 0x0027 MOVQ     AX, (SP)
 ```
 
-The caller pushes the arguments for the callee as a **Q**uad word (i.e. an 8-byte value) at the top of the stack that it has just grown.  
-Although it might look like random garbage at first, `137438953482` actually corresponds to the `10` and `32` 4-byte values concatenated into one 8-byte value:
+Вызывающая сторона помещает аргументы для вызываемой функции в виде **Q**uad-слова (т.е. 8-байтового значения) на вершину только что увеличенного стека.  
+Хотя на первый взгляд это может выглядеть как случайный мусор, `137438953482` на самом деле соответствует 4-байтовым значениям `10` и `32`, объединённым в одно 8-байтовое значение:
 ```
 $ echo 'obase=2;137438953482' | bc
 10000000000000000000000000000000001010
@@ -290,10 +310,10 @@ $ echo 'obase=2;137438953482' | bc
 0x002b CALL     "".add(SB)
 ```
 
-We `CALL` our `add` function as an offset relative to the static-base pointer: i.e. this is a straightforward jump to a direct address.
+Мы вызываем (`CALL`) нашу функцию `add` по смещению относительно указателя статической базы: т.е. это простой переход по прямому адресу.
 
-Note that `CALL` also pushes the return-address (8-byte value) at the top of the stack; so every references to `SP` made from within our `add` function end up being offsetted by 8 bytes!  
-E.g. `"".a` is not at `0(SP)` anymore, but at `8(SP)`.
+Обратите внимание, что `CALL` также помещает адрес возврата (8-байтовое значение) на вершину стека; поэтому все обращения к `SP`, сделанные внутри нашей функции `add`, в итоге смещаются на 8 байт!  
+Например, `"".a` находится уже не в `0(SP)`, а в `8(SP)`.
 
 ```Assembly
 0x0030 MOVQ     16(SP), BP
@@ -301,34 +321,34 @@ E.g. `"".a` is not at `0(SP)` anymore, but at `8(SP)`.
 0x0039 RET
 ```
 
-Finally, we:
-1. Unwind the frame-pointer by one stack-frame (i.e. we "go down" one level)
-2. Shrink the stack by 24 bytes to reclaim the stack space we had previously allocated
-3. Ask the Go assembler to insert subroutine-return related stuff
+Наконец, мы:
+1. Раскручиваем указатель кадра на один кадр стека (т.е. "спускаемся" на один уровень)
+2. Уменьшаем стек на 24 байта, чтобы вернуть ранее выделенное пространство стека
+3. Просим ассемблер Go вставить всё, что связано с возвратом из подпрограммы
 
-## A word about goroutines, stacks and splits
+## Пара слов о горутинах, стеках и их разделении
 
-Now is not the time nor place to delve into goroutines' internals (*..that comes later*), but as we start looking at assembly dumps more and more, instructions related to stack management will rapidly become a very familiar sight.  
-We should be able to quickly recognize these patterns, and, while we're at it, understand the general idea of what they do and why do they do it.
+Сейчас не время и не место углубляться во внутреннее устройство горутин (*..это будет позже*), но по мере того, как мы будем всё чаще смотреть на ассемблерные дампы, инструкции, связанные с управлением стеком, быстро станут очень привычным зрелищем.  
+Мы должны уметь быстро распознавать эти шаблоны и, раз уж на то пошло, понимать общую идею того, что они делают и зачем.
 
-### Stacks
+### Стеки
 
-Since the number of goroutines in a Go program is non-deterministic, and can go up to several millions in practice, the runtime must take the conservative route when allocating stack space for goroutines to avoid eating up all of the available memory.  
-As such, every new goroutine is given an initial tiny 2kB stack by the runtime (said stack is actually allocated on the heap behind the scenes).
+Поскольку количество горутин в программе на Go недетерминировано и на практике может доходить до нескольких миллионов, среда выполнения должна действовать консервативно при выделении стекового пространства для горутин, чтобы не израсходовать всю доступную память.  
+Поэтому каждая новая горутина получает от среды выполнения изначально крошечный стек размером 2 КБ (на самом деле этот стек за кулисами выделяется в куче).
 
-As a goroutine runs along doing its job, it might end up outgrowing its contrived, initial stack-space (i.e. stack-overflow).  
-To prevent this from happening, the runtime makes sure that when a goroutine is running out of stack, a new, bigger stack with two times the size of the old one gets allocated, and that the content of the original stack gets copied over to the new one.  
-This process is known as a *stack-split* and effectively makes goroutine stacks dynamically-sized.
+По мере того как горутина выполняет свою работу, она может выйти за пределы своего ограниченного начального пространства стека (т.е. произойдёт переполнение стека).  
+Чтобы этого не случилось, среда выполнения следит за тем, чтобы, когда у горутины заканчивается стек, выделялся новый, больший стек вдвое большего размера, чем старый, и чтобы содержимое исходного стека копировалось в новый.  
+Этот процесс известен как *разделение стека* (*stack-split*) и фактически делает стеки горутин динамически изменяемыми по размеру.
 
-### Splits
+### Разделение
 
-For stack-splitting to work, the compiler inserts a few instructions at the beginning and end of every function that could potentially overflow its stack.  
-As we've seen earlier in this chapter, and to avoid unnecessary overhead, functions that cannot possibly outgrow their stack are marked as `NOSPLIT` as a hint for the compiler not to insert these checks.
+Чтобы разделение стека работало, компилятор вставляет несколько инструкций в начало и конец каждой функции, которая потенциально может переполнить свой стек.  
+Как мы видели ранее в этой главе, и чтобы избежать лишних накладных расходов, функции, которые никак не могут выйти за пределы своего стека, помечаются как `NOSPLIT` — это подсказка компилятору не вставлять данные проверки.
 
-Let's look at our main function from earlier, this time without omitting the stack-split preamble:
+Посмотрим на нашу функцию main из предыдущего примера, на этот раз не опуская преамбулу разделения стека:
 ```Assembly
 0x0000 TEXT	"".main(SB), $24-0
-  ;; stack-split prologue
+  ;; пролог разделения стека
   0x0000 MOVQ	(TLS), CX
   0x0009 CMPQ	SP, 16(CX)
   0x000d JLS	58
@@ -336,38 +356,38 @@ Let's look at our main function from earlier, this time without omitting the sta
   0x000f SUBQ	$24, SP
   0x0013 MOVQ	BP, 16(SP)
   0x0018 LEAQ	16(SP), BP
-  ;; ...omitted FUNCDATA stuff...
+  ;; ...FUNCDATA опущено...
   0x001d MOVQ	$137438953482, AX
   0x0027 MOVQ	AX, (SP)
-  ;; ...omitted PCDATA stuff...
+  ;; ...PCDATA опущено...
   0x002b CALL	"".add(SB)
   0x0030 MOVQ	16(SP), BP
   0x0035 ADDQ	$24, SP
   0x0039 RET
 
-  ;; stack-split epilogue
+  ;; эпилог разделения стека
   0x003a NOP
-  ;; ...omitted PCDATA stuff...
+  ;; ...PCDATA опущено...
   0x003a CALL	runtime.morestack_noctxt(SB)
   0x003f JMP	0
 ```
 
-As you can see, the stack-split preamble is divided into a prologue and an epilogue:
-- The prologue checks whether the goroutine is running out of space and, if it's the case, jumps to the epilogue.
-- The epilogue, on the other hand, triggers the stack-growth machinery and then jumps back to the prologue.
+Как видите, преамбула разделения стека делится на пролог и эпилог:
+- Пролог проверяет, не заканчивается ли у горутины место, и, если это так, переходит к эпилогу.
+- Эпилог, в свою очередь, запускает механизм увеличения стека, а затем переходит обратно к прологу.
 
-This creates a feedback loop that goes on for as long as a large enough stack hasn't been allocated for our starved goroutine.
+Это создаёт цикл обратной связи, который продолжается до тех пор, пока для нашей "голодающей" горутины не будет выделен достаточно большой стек.
 
-**Prologue**
+**Пролог**
 ```Assembly
-0x0000 MOVQ	(TLS), CX   ;; store current *g in CX
-0x0009 CMPQ	SP, 16(CX)  ;; compare SP and g.stackguard0
-0x000d JLS	58	    ;; jumps to 0x3a if SP <= g.stackguard0
+0x0000 MOVQ	(TLS), CX   ;; сохранить текущий *g в CX
+0x0009 CMPQ	SP, 16(CX)  ;; сравнить SP и g.stackguard0
+0x000d JLS	58	    ;; перейти на 0x3a, если SP <= g.stackguard0
 ```
 
-`TLS` is a virtual register maintained by the runtime that holds a pointer to the current `g`, i.e. the data-structure that keeps track of all the state of a goroutine.
+`TLS` — это виртуальный регистр, поддерживаемый средой выполнения, который хранит указатель на текущую `g`, т.е. структуру данных, отслеживающую всё состояние горутины.
 
-Looking at the definition of `g` from the source code of the runtime:
+Посмотрим на определение `g` в исходном коде среды выполнения:
 ```Go
 type g struct {
 	stack       stack   // 16 bytes
@@ -379,45 +399,45 @@ type g struct {
 	// ...omitted dozens of fields...
 }
 ```
-We can see that `16(CX)` corresponds to `g.stackguard0`, which is the threshold value maintained by the runtime that, when compared to the stack-pointer, indicates whether or not a goroutine is about to run out of space.  
-The prologue thus checks if the current `SP` value is less than or equal to the `stackguard0` threshold (that is, it's bigger), then jumps to the epilogue if it happens to be the case.
+Мы видим, что `16(CX)` соответствует `g.stackguard0` — пороговому значению, поддерживаемому средой выполнения, которое при сравнении с указателем стека показывает, вот-вот ли у горутины закончится место.  
+Таким образом, пролог проверяет, меньше ли текущее значение `SP` порога `stackguard0` или равно ему (то есть стек больше допустимого), и если это так, переходит к эпилогу.
 
-**Epilogue**
+**Эпилог**
 ```Assembly
 0x003a NOP
 0x003a CALL	runtime.morestack_noctxt(SB)
 0x003f JMP	0
 ```
 
-The body of the epilogue is pretty straightforward: it calls into the runtime, which will do the actual work of growing the stack, then jumps back to the first instruction of the function (i.e. to the prologue).
+Тело эпилога довольно простое: он вызывает среду выполнения, которая выполнит саму работу по увеличению стека, а затем переходит обратно к первой инструкции функции (т.е. к прологу).
 
-The `NOP` instruction just before the `CALL` exists so that the prologue doesn't jump directly onto a `CALL` instruction. On some platforms, doing so can lead to very dark places; it's a common pratice to set-up a noop instruction right before the actual call and land on this `NOP` instead.  
-*[UPDATE: We've discussed about this matter in [issue #4: Clarify "nop before call" paragraph](https://github.com/teh-cmc/go-internals/issues/4).]*
+Инструкция `NOP` непосредственно перед `CALL` существует для того, чтобы пролог не переходил прямо на инструкцию `CALL`. На некоторых платформах это может привести к очень печальным последствиям; распространённая практика — размещать пустую инструкцию прямо перед самим вызовом и попадать на этот `NOP`.  
+*[UPDATE: Мы обсуждали этот вопрос в [issue #4: Clarify "nop before call" paragraph](https://github.com/teh-cmc/go-internals/issues/4).]*
 
-### Minus some subtleties
+### За вычетом некоторых тонкостей
 
-We've merely covered the tip of the iceberg here.  
-The inner mechanics of stack-growth have many more subtleties that we haven't even mentioned here: the whole process is quite a complex machinery overall, and will require a chapter of its own.
+Здесь мы рассмотрели лишь верхушку айсберга.  
+Внутренняя механика увеличения стека имеет гораздо больше тонкостей, о которых мы здесь даже не упомянули: в целом весь этот процесс — довольно сложный механизм, и ему потребуется отдельная глава.
 
-We'll come back to these matters in time.
+Мы вернёмся к этим вопросам в своё время.
 
-## Conclusion
+## Заключение
 
-This quick introduction to Go's assembler should give you enough material to start toying around.
+Этого краткого введения в ассемблер Go должно быть достаточно, чтобы начать экспериментировать.
 
-As we dig deeper and deeper into Go's internals for the rest of this book, Go assembly will be one of our most relied-on tool to understand what goes on behind the scenes and connect the, at first sight, not-always-so-obvious dots.
+По мере того как мы будем всё глубже погружаться во внутреннее устройство Go в оставшейся части этой книги, ассемблер Go станет одним из наших самых надёжных инструментов для понимания того, что происходит за кулисами, и для того, чтобы связывать воедино не всегда очевидные на первый взгляд факты.
 
-If you have any questions or suggestions, don't hesitate to open an issue with the `chapter1:` prefix!
+Если у вас есть вопросы или предложения, не стесняйтесь открыть issue с префиксом `chapter1:`!
 
-## Links
+## Ссылки
 
-- [[Official] A Quick Guide to Go's Assembler](https://golang.org/doc/asm)
-- [[Official] Go Compiler Directives](https://golang.org/cmd/compile/#hdr-Compiler_Directives)
-- [[Official] The design of the Go Assembler](https://www.youtube.com/watch?v=KINIAgRpkDA)
-- [[Official] Contiguous stacks Design Document](https://docs.google.com/document/d/1wAaf1rYoM4S4gtnPh0zOlGzWtrZFQ5suE8qr2sD8uWQ/pub)
-- [[Official] The `_StackMin` constant](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/stack.go#L70-L71)
-- [[Discussion] Issue #2: *Frame pointer*](https://github.com/teh-cmc/go-internals/issues/2)
-- [[Discussion] Issue #4: *Clarify "nop before call" paragraph*](https://github.com/teh-cmc/go-internals/issues/4)
+- [[Официально] A Quick Guide to Go's Assembler](https://golang.org/doc/asm)
+- [[Официально] Go Compiler Directives](https://golang.org/cmd/compile/#hdr-Compiler_Directives)
+- [[Официально] The design of the Go Assembler](https://www.youtube.com/watch?v=KINIAgRpkDA)
+- [[Официально] Contiguous stacks Design Document](https://docs.google.com/document/d/1wAaf1rYoM4S4gtnPh0zOlGzWtrZFQ5suE8qr2sD8uWQ/pub)
+- [[Официально] The `_StackMin` constant](https://github.com/golang/go/blob/bf86aec25972f3a100c3aa58a6abcbcc35bdea49/src/runtime/stack.go#L70-L71)
+- [[Обсуждение] Issue #2: *Frame pointer*](https://github.com/teh-cmc/go-internals/issues/2)
+- [[Обсуждение] Issue #4: *Clarify "nop before call" paragraph*](https://github.com/teh-cmc/go-internals/issues/4)
 - [A Foray Into Go Assembly Programming](https://blog.sgmansfield.com/2017/04/a-foray-into-go-assembly-programming/)
 - [Dropping Down Go Functions in Assembly](https://www.youtube.com/watch?v=9jpnFmJr2PE)
 - [What is the purpose of the EBP frame pointer register?](https://stackoverflow.com/questions/579262/what-is-the-purpose-of-the-ebp-frame-pointer-register)
